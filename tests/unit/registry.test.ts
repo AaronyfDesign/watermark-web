@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest'
+import { createStyleRegistry, getStyleEditorPath, styleRegistry } from '../../src/styles/registry'
+import { poetryOfNatureStyle } from '../../src/styles/poetry-of-nature/definition'
+import { testStyle } from '../fixtures/test-style'
+import { EXIF_MANAGED_FIELDS, isExifManagedField } from '../../src/lib/image/exif'
+
+describe('style registry', () => {
+  it('registers the initial style with its defaults, fields and shared renderer', () => {
+    const style = styleRegistry.getById('poetry-of-nature')
+    expect(styleRegistry.styles).toHaveLength(1)
+    expect(style?.name).toBe('POETRY OF NATURE')
+    expect(style?.defaultContent).toMatchObject({ title: 'POETRY OF NATURE', paletteCount: 5 })
+    expect(style?.render).toBe(poetryOfNatureStyle.render)
+    expect(style?.computeLayout).toBe(poetryOfNatureStyle.computeLayout)
+    expect(getStyleEditorPath(poetryOfNatureStyle)).toBe('/editor/poetry-of-nature')
+  })
+
+  it('adds an independent style without mutating the production registry', () => {
+    const registry = createStyleRegistry([...styleRegistry.styles, testStyle])
+    expect(registry.styles.map(({ id }) => id)).toEqual(['poetry-of-nature', 'quiet-moments'])
+    expect(registry.getById(testStyle.id)?.defaultContent).toEqual(testStyle.defaultContent)
+    expect(styleRegistry.styles).toHaveLength(1)
+    expect(styleRegistry.getById(testStyle.id)).toBeUndefined()
+    expect(getStyleEditorPath(testStyle)).toBe('/editor/quiet-moments')
+  })
+
+  it('does not silently fall back to the first style for an unknown id', () => {
+    expect(styleRegistry.getById('unknown')).toBeUndefined()
+    expect(styleRegistry.getById('toString')).toBeUndefined()
+  })
+
+  it('rejects duplicate ids rather than generating ambiguous routes', () => {
+    expect(() => createStyleRegistry([testStyle, testStyle])).toThrow('Duplicate style id')
+  })
+
+  it.each(['', '../other', 'has space', 'UPPERCASE', 'style/name', 'style?query', '-prefix'])('rejects unsafe id %j', (id) => {
+    expect(() => createStyleRegistry([{ ...testStyle, id }])).toThrow('Invalid style id')
+  })
+
+  it('rejects a field without a corresponding default', () => {
+    expect(() => createStyleRegistry([{ ...testStyle, defaultContent: {} }])).toThrow('Missing default content')
+  })
+
+  it('rejects duplicate field keys', () => {
+    expect(() => createStyleRegistry([{ ...testStyle, fields: [testStyle.fields[0], testStyle.fields[0]] }])).toThrow('Duplicate field')
+  })
+
+  it('keeps registered defaults and option data immutable', () => {
+    const registry = createStyleRegistry([testStyle])
+    const style = registry.getById(testStyle.id)
+    expect(Object.isFrozen(registry.styles)).toBe(true)
+    expect(Object.isFrozen(style)).toBe(true)
+    expect(Object.isFrozen(style?.defaultContent)).toBe(true)
+    expect(Object.isFrozen(style?.fields)).toBe(true)
+    const select = style?.fields.find((field) => field.type === 'select')
+    expect(select?.type).toBe('select')
+    if (select?.type === 'select') expect(Object.isFrozen(select.options[0])).toBe(true)
+    expect(style?.defaultContent).not.toBe(testStyle.defaultContent)
+  })
+
+  it('allows an empty collection', () => {
+    expect(createStyleRegistry([]).styles).toEqual([])
+  })
+
+  it('has exactly the title, six readonly EXIF fields and palette count, without location metadata', () => {
+    expect(poetryOfNatureStyle.fields.map(({ key }) => key)).toEqual([
+      'title', 'photographedAt', 'equipment', 'focalLength', 'aperture', 'shutterSpeed', 'iso', 'paletteCount',
+    ])
+    const managed = poetryOfNatureStyle.fields.filter((field) => isExifManagedField(field.key))
+    expect(managed.map(({ key }) => key)).toEqual(EXIF_MANAGED_FIELDS)
+    for (const field of managed) {
+      expect(field).toMatchObject({ type: 'text', placeholder: '未记录', description: '来自 EXIF，暂不可修改' })
+      expect(poetryOfNatureStyle.defaultContent[field.key]).toBe('')
+    }
+    expect(JSON.stringify(poetryOfNatureStyle.defaultContent)).not.toMatch(/gps|latitude|longitude/i)
+    expect(Object.keys(poetryOfNatureStyle.defaultContent)).toEqual(poetryOfNatureStyle.fields.map(({ key }) => key))
+  })
+})

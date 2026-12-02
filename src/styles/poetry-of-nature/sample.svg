@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 848 756" fill="none">
+  <title>POETRY OF NATURE 静态版式示意</title>
+  <desc>暖白画框内是层叠的山野插画，下方有五个等宽的绿色系色块。仅用于风格展示。</desc>
+  <defs>
+    <linearGradient id="sky" x1="424" y1="148" x2="424" y2="598" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#dce3d3"/><stop offset="1" stop-color="#f2efcf"/>
+    </linearGradient>
+    <linearGradient id="hill" x1="400" y1="350" x2="400" y2="598" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#728265"/><stop offset="1" stop-color="#344e3c"/>
+    </linearGradient>
+    <clipPath id="photo"><path d="M24 148h800v450H24z"/></clipPath>
+  </defs>
+  <path fill="#fcfcfa" d="M0 0h848v756H0z"/>
+  <g fill="#171715" font-family="Inter, Helvetica Neue, sans-serif" font-weight="300">
+    <text x="24" y="78" font-size="35.2" letter-spacing="1.1">POETRY OF NATURE</text>
+    <text x="24" y="111" font-size="12.4" fill="#8a8a84" letter-spacing="2.2">PHOTOGRAPHED IN : YYYY.MM.DD</text>
+  </g>
+  <g clip-path="url(#photo)">
+    <path fill="url(#sky)" d="M24 148h800v450H24z"/>
+    <circle cx="647" cy="243" r="46" fill="#f5f1d6"/>
+    <path d="M24 397 113 337 184 351 283 278 342 319 407 292 509 354 601 314 720 369 824 324v274H24Z" fill="#a7b39a"/>
+    <path d="M24 445c108-76 172-22 244-65s135-70 226-19 139 35 204-8 96-27 126-15v260H24Z" fill="#8b9b7d"/>
+    <path d="M24 483c126-66 197-4 306-66 97-56 157-47 230-7s183 23 264-15v203H24Z" fill="url(#hill)"/>
+    <path d="M24 527c93-25 174-13 253-8 113 8 172-61 278-62 123 0 170 85 269 39v102H24Z" fill="#53694f"/>
+    <path d="M24 583c135-65 217-48 305-18 156 51 286-90 495-19v52H24Z" fill="#293f32"/>
+    <path d="M447 598c-30-39 58-68 62-93 4-21-54-33-42-49 7-10 24-16 33-19-27 4-51 11-53 24-4 20 48 29 36 46-16 22-101 48-75 91Z" fill="#c4c9a8" opacity=".7"/>
+    <g stroke="#253b2e" stroke-width="6" stroke-linecap="round">
+      <path d="M69 598V460m0 48-19-16m19 35 23-19m-23 53-30-22m30 40 34-25"/>
+      <path d="M761 598V429m0 54-20-20m20 43 24-24m-24 54-31-26m31 52 36-31"/>
+    </g>
+  </g>
+  <path fill="#dce3d3" d="M24 640h70v27H24z"/>
+  <path fill="#a7b39a" d="M94 640h70v27H94z"/>
+  <path fill="#8b9b7d" d="M164 640h70v27h-70z"/>
+  <path fill="#53694f" d="M234 640h70v27h-70z"/>
+  <path fill="#293f32" d="M304 640h70v27h-70z"/>
+  <g text-anchor="end" font-family="Inter, Helvetica Neue, sans-serif">
+    <text x="824" y="661" font-size="27.2" font-weight="300" fill="#171715">YOUR CAMERA</text>
+    <text x="824" y="689" font-size="10.8" fill="#8a8a84" letter-spacing=".7">61mm · f/5.0 · 1/50 · ISO5000</text>
+  </g>
+</svg>

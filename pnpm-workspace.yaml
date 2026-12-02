@@ -1,0 +1,9 @@
+packages:
+  - '.'
+
+allowBuilds:
+  esbuild: true
+  sharp: false
+
+patchedDependencies:
+  colorthief@3.5.0: patches/colorthief@3.5.0.patch

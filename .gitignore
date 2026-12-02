@@ -1,0 +1,82 @@
+# Dependencies, build output and tool caches.
+node_modules/
+dist/
+coverage/
+.vite/
+.cache/
+*.tsbuildinfo
+
+# Local coordination, handovers and private photographic references.
+# Keep existing local files; these paths must never enter the public repository.
+/coordination/
+/handover/
+/docs/references/
+/tests/fixtures/photos/
+
+# No photographic binaries anywhere in the public tree. Add a narrowly scoped
+# exception only for reviewed, explicitly synthetic assets if ever needed.
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.heic
+*.heif
+*.tif
+*.tiff
+*.nef
+*.arw
+*.cr2
+*.dng
+
+# Fixtures are reproducible TypeScript generators, not checked-in image binaries.
+/tests/fixtures/*
+!/tests/fixtures/*.ts
+
+# Generated acceptance evidence and browser downloads (also outside coordination).
+downloads/
+Downloads/
+evidence/
+screenshots/
+artifacts/
+test-results/
+playwright-report/
+blob-report/
+*.crdownload
+*.download
+*.part
+*.log
+
+# Large temporary pixels, recordings, archives and profiling dumps.
+tmp/
+temp/
+.tmp/
+.temp/
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*.raw
+*.rgb
+*.rgba
+*.yuv
+*.mp4
+*.webm
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+*.heapsnapshot
+*.heapprofile
+*.cpuprofile
+*.dmp
+
+# Machine-local settings and credentials. Keep source docs and required patches.
+.DS_Store
+.idea/
+.catpaw/
+.env
+.env.*
+!.env.example
