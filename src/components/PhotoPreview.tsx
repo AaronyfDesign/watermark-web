@@ -41,7 +41,7 @@ export function PhotoPreview({ photo, style, content, revision, palette }: {
         setPreview({ ...timings, revision, ms: performance.now() - started, rafMs, scheduleMs, scheduledBy,
           colors: JSON.stringify(palette), sequence: ++renderSequence })
       }).catch((reason: unknown) => {
-        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : '预览绘制失败，请重试。')
+        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : '预览绘制失败。')
       })
     }
     const frame = requestAnimationFrame(() => start('raf'))
@@ -60,7 +60,6 @@ export function PhotoPreview({ photo, style, content, revision, palette }: {
         data-commit-ms={preview?.commitMs.toFixed(1)} data-font-ms={preview?.fontMs.toFixed(1)}
         data-palette-colors={preview?.colors} data-render-sequence={preview?.sequence} />
       {!preview && !error && <p role="status">正在绘制小图预览…</p>}
-      <figcaption>完整照片 · 本地小图预览 · 主色状态见色板设置</figcaption>
     </figure>
   )
 }

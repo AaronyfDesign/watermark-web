@@ -6,11 +6,8 @@ export const testStyle = {
   id: 'quiet-moments',
   name: 'QUIET MOMENTS',
   subtitle: '安静时刻',
-  description: '用于验证新增风格无需修改首页或路由组件。',
   thumbnail: sample,
   thumbnailAlt: '测试风格示意',
-  sampleCaption: '仅用于注册表扩展测试',
-  tags: ['测试风格'],
   defaultContent: { caption: 'A quiet afternoon', frameCount: 4 },
   fields: [
     { key: 'caption', label: '测试说明', type: 'text', maxLength: 60 },

@@ -49,7 +49,7 @@ describe('whitelisted EXIF', () => {
   it('handles absent and damaged metadata without inventing camera settings', async () => {
     vi.mocked(parse).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('bad tiff'))
     expect(await readExif(new Blob())).toEqual({ exif: {} })
-    expect(await readExif(new Blob())).toEqual({ exif: {}, warning: '拍摄信息无法读取，EXIF 字段已保留为空且暂不可修改；照片方向由浏览器解码校正。' })
+    expect(await readExif(new Blob())).toEqual({ exif: {}, warning: '拍摄信息无法读取。' })
     expect(Object.values(formatExif({}))).toEqual(['', '', '', '', '', ''])
   })
   it.each(['2026:12:02 09:30:05', '2026:12:02 09:30:05\0'])('preserves wall-clock time: %s', (value) => {

@@ -4,7 +4,6 @@ export type StyleContent = Readonly<Record<string, ContentValue>>
 interface BaseFieldDefinition {
   readonly key: string
   readonly label: string
-  readonly description?: string
 }
 
 export type FieldDefinition = BaseFieldDefinition &
@@ -77,11 +76,8 @@ export interface WatermarkStyleDefinition {
   readonly id: string
   readonly name: string
   readonly subtitle: string
-  readonly description: string
   readonly thumbnail: string
   readonly thumbnailAlt: string
-  readonly sampleCaption: string
-  readonly tags: readonly string[]
   readonly defaultContent: StyleContent
   readonly fields: readonly FieldDefinition[]
   readonly renderingStatus: 'planned' | 'available'

@@ -17,7 +17,7 @@ async function loadPreviewFonts(): Promise<void> {
       throw new Error('未找到已打包的 Inter Light / Regular 字体。')
     }
   } catch (cause: unknown) {
-    throw new Error('Inter Light / Regular 字体加载失败，已停止绘制预览或导出，请刷新后重试。', { cause })
+    throw new Error('Inter Light / Regular 字体加载失败，已停止绘制预览或导出。', { cause })
   }
 }
 

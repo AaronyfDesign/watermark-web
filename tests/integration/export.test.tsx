@@ -11,6 +11,7 @@ import {
 import type { ExportRequest, ExportResult } from '../../src/lib/image/export'
 import { poetryOfNatureStyle as style } from '../../src/styles/poetry-of-nature/definition'
 import { testStyle } from '../fixtures/test-style'
+import { collectUiMicrocopyViolations, uiMicrocopyRules } from '../assertions/ui-microcopy'
 
 vi.mock('../../src/lib/image/export', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/lib/image/export')>()
@@ -67,10 +68,19 @@ function scaleControl() { return screen.getByRole('combobox', { name: '尺寸比
 function formatControl() { return screen.getByRole('combobox', { name: '导出格式' }) }
 function qualityControl() { return screen.getByRole('slider', { name: 'JPEG 质量' }) }
 function exportButton() { return within(panel()).getByRole('button') }
-function progressStatus() { return screen.getByText(/请勿重复提交/) }
+function expectNoHints() { expect(collectUiMicrocopyViolations(document, uiMicrocopyRules)).toEqual([]) }
+function progressStatus() {
+  expectNoHints()
+  // <output> has an implicit status role; the export phase is the explicit one.
+  const statuses = panel().querySelectorAll<HTMLElement>('p.editor-status[role="status"]')
+  expect(statuses).toHaveLength(1)
+  expect(statuses[0]).toBeVisible()
+  return statuses[0]!
+}
 function receipt() { return panel().querySelector<HTMLElement>('.export-receipt') }
 
 function expectBusy() {
+  expectNoHints()
   expect(panel()).toHaveAttribute('aria-busy', 'true')
   expect(exportButton()).toBeDisabled()
   expect(exportButton()).toHaveAccessibleName('导出中…')
@@ -82,6 +92,7 @@ function expectBusy() {
 
 async function clickExport() {
   await act(async () => { fireEvent.click(exportButton()) })
+  expectNoHints()
 }
 
 beforeEach(() => {
@@ -108,6 +119,8 @@ describe('export controls and real dimension/filename utilities', () => {
   it('starts at 100%, JPEG and quality 92, and submits the original file without preview resources', async () => {
     const initial = props()
     render(<ExportPanel {...initial} />)
+    expect(screen.getByRole('heading', { level: 2, name: '导出设置' })).toBeVisible()
+    expectNoHints()
     expect(scaleControl()).toHaveValue('100')
     expect(formatControl()).toHaveValue('image/jpeg')
     expect(qualityControl()).toHaveValue('92')
@@ -115,7 +128,8 @@ describe('export controls and real dimension/filename utilities', () => {
     expect(qualityControl()).toHaveAttribute('min', '10')
     expect(qualityControl()).toHaveAttribute('max', '100')
     expect(qualityControl()).toHaveAttribute('step', '1')
-    expect(qualityControl()).toHaveAccessibleDescription('仅改变编码质量与文件大小，不改变照片像素尺寸。')
+    expect(qualityControl()).not.toHaveAttribute('aria-describedby')
+    expect(qualityControl()).not.toHaveAccessibleDescription()
     expect(panel()).toHaveAttribute('aria-busy', 'false')
     expect(exportButton()).toBeEnabled()
     expect(renderMock).not.toHaveBeenCalled()
@@ -175,7 +189,9 @@ describe('export controls and real dimension/filename utilities', () => {
     await user.selectOptions(formatControl(), 'image/png')
     expect(qualityControl()).toBeDisabled()
     expect(qualityControl()).toHaveValue('67')
-    expect(qualityControl()).toHaveAccessibleDescription('PNG 为无损格式，不使用 JPEG 质量参数。')
+    expect(qualityControl()).not.toHaveAttribute('aria-describedby')
+    expect(qualityControl()).not.toHaveAccessibleDescription()
+    expectNoHints()
     await user.click(qualityControl())
     await user.keyboard('{ArrowRight}')
     expect(qualityControl()).toHaveValue('67')
@@ -197,7 +213,8 @@ describe('export controls and real dimension/filename utilities', () => {
     const initial = props(state)
     const view = render(<ExportPanel {...initial} />)
     expect(exportButton()).toBeDisabled()
-    if (!state.ready) expect(screen.getByText('等待当前照片的主色处理完成后即可导出。')).toBeVisible()
+    expect(screen.queryByText('等待当前照片的主色处理完成后即可导出。')).not.toBeInTheDocument()
+    expectNoHints()
     await clickExport()
     expect(renderMock).not.toHaveBeenCalled()
     expect(downloadMock).not.toHaveBeenCalled()
@@ -222,7 +239,7 @@ describe('export controls and real dimension/filename utilities', () => {
     expect(renderMock).toHaveBeenCalledOnce()
     expectBusy()
     expect(progressStatus()).toHaveAttribute('role', 'status')
-    expect(progressStatus()).toHaveTextContent('正在重新解码原始照片')
+    expect(progressStatus().textContent).toBe('正在重新解码原始照片…')
     await user.selectOptions(scaleControl(), '25')
     await user.selectOptions(formatControl(), 'image/png')
     await user.click(qualityControl())
@@ -233,16 +250,16 @@ describe('export controls and real dimension/filename utilities', () => {
     expect(qualityControl()).toHaveValue('92')
     expect(job().signal.aborted).toBe(false)
     expect(renderMock).toHaveBeenCalledOnce()
-    for (const [phase, message] of [['drawing', '正在按目标像素绘制'], ['encoding', '正在编码导出文件']] as const) {
+    for (const [phase, message] of [['drawing', '正在按目标像素绘制…'], ['encoding', '正在编码导出文件…']] as const) {
       act(() => job().progress(phase))
-      expect(progressStatus()).toHaveTextContent(message)
+      expect(progressStatus().textContent).toBe(message)
       expectBusy()
     }
     expect(downloadMock).not.toHaveBeenCalled()
     const result = exportResult(job().request)
     await act(async () => rendering.resolve(result))
     expect(downloadMock).toHaveBeenCalledExactlyOnceWith(result.blob, 'original-poetry-of-nature-100pct.jpg', job().signal)
-    expect(progressStatus()).toHaveTextContent('正在交给浏览器下载')
+    expect(progressStatus().textContent).toBe('正在交给浏览器下载…')
     expectBusy()
     await user.click(button)
     expect(renderMock).toHaveBeenCalledOnce()
@@ -279,8 +296,9 @@ describe.each(['render', 'download'] as const)('%s failures and retry', (stage) 
     else downloadMock.mockRejectedValueOnce(reason)
     await clickExport()
     const failed = job()
-    expect(screen.getByRole('alert')).toHaveTextContent(reason instanceof Error ? reason.message : '导出失败，请重试。')
-    expect(screen.getByRole('alert')).toHaveTextContent('编辑内容已保留，可以重试。')
+    expect(screen.getByRole('alert').textContent).toBe(reason instanceof Error ? reason.message : '导出失败。')
+    expect(screen.getByRole('alert')).toBeVisible()
+    expectNoHints()
     expect(exportButton()).toHaveAccessibleName('重试导出')
     expect(exportButton()).toBeEnabled()
     expect(panel()).toHaveAttribute('aria-busy', 'false')
@@ -344,10 +362,10 @@ describe.each(['render', 'download'] as const)('cancellation during %s', (stage)
       const changed = update(initial)
       view.rerender(<ExportPanel {...changed} />)
       expect(old.signal.aborted).toBe(true)
-      expect(progressStatus()).toHaveTextContent('正在释放已取消的导出')
+      expect(progressStatus().textContent).toBe('正在释放已取消的导出…')
       expectBusy()
       act(() => { old.progress('drawing'); old.progress('encoding') })
-      expect(progressStatus()).toHaveTextContent('正在释放已取消的导出')
+      expect(progressStatus().textContent).toBe('正在释放已取消的导出…')
 
       // Even if readiness returns, native encode/download work still owns the slot.
       const current = { ...changed, ready: true, loading: false }
@@ -388,7 +406,7 @@ describe.each(['render', 'download'] as const)('cancellation during %s', (stage)
       expect(next.request.palette).toBe(current.palette)
       expect(next.request.style).toBe(current.style)
       act(() => old.progress('encoding'))
-      expect(progressStatus()).toHaveTextContent('正在重新解码原始照片')
+      expect(progressStatus().textContent).toBe('正在重新解码原始照片…')
       const result = exportResult(next.request, { elapsedMs: 42.25, path: 'html-canvas' })
       await act(async () => latest.resolve(result))
       expect(downloadMock).toHaveBeenCalledTimes(stage === 'render' ? 1 : 2)
@@ -580,6 +598,8 @@ describe('completed receipt', () => {
     expect(downloadMock).toHaveBeenCalledExactlyOnceWith(blob, 'original-poetry-of-nature-100pct.jpg', job().signal)
     await act(async () => downloading.resolve())
     const completed = receipt()!
+    expectNoHints()
+    expect(completed).toBeVisible()
     expect(completed).toHaveAttribute('role', 'status')
     expect({ ...completed.dataset }).toEqual({
       exportBytes: '1048579', exportMs: '1234.6', exportFormat: 'image/jpeg', exportPath: path,
@@ -618,9 +638,10 @@ describe('completed receipt', () => {
     render(<ExportPanel {...props()} />)
     await clickExport()
     expect(receipt()).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText(label), { target: { value } })
+    const control = screen.getByRole(label === 'JPEG 质量' ? 'slider' : 'combobox', { name: label })
+    fireEvent.change(control, { target: { value } })
     expect(receipt()).not.toBeInTheDocument()
-    expect(screen.getByLabelText(label)).toHaveValue(value)
+    expect(control).toHaveValue(value)
     expect(renderMock).toHaveBeenCalledOnce()
     expect(downloadMock).toHaveBeenCalledOnce()
   })

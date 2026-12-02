@@ -12,7 +12,7 @@ const BACKGROUND = { r: 252, g: 252, b: 250 }
 const RGB_BACKGROUND = [252, 252, 250]
 const SEED = 0x5eed0505
 const STRICT = { failOn: 'warning', limitInputPixels: 64_000_000 }
-const PRIVATE_MARKER = 'P05-PRIVATE-METADATA-SYNTHETIC'
+const PRIVATE_MARKER = 'P07-PRIVATE-METADATA-SYNTHETIC'
 // Satisfy both decimal MB and binary MiB interpretations of the 15–25 MB case.
 const LARGE_MIN = 15 * 1024 ** 2
 const LARGE_MAX = 25_000_000
@@ -79,7 +79,7 @@ function pattern(width, height, { seed = SEED, noise = 0, alpha = false, tone } 
 function privateMetadata(image, orientation) {
   return image.withMetadata({ orientation }).withExif({
     IFD0: {
-      Make: 'P05 SYNTHETIC', Model: 'Deterministic fixture',
+      Make: 'P07 SYNTHETIC', Model: 'Deterministic fixture',
       ImageDescription: PRIVATE_MARKER, Copyright: PRIVATE_MARKER,
     },
     IFD2: {
@@ -156,8 +156,8 @@ async function writeFixture(root, name, bytes, details = {}) {
   const exifContent = { photographedAt: '', equipment: '', focalLength: '', aperture: '', shutterSpeed: '', iso: '' }
   if (details.privateMetadata) {
     assert.deepEqual(rawExif, { Orientation: details.expectedOrientation, DateTimeOriginal: '2026:12:02 12:34:56',
-      Make: 'P05 SYNTHETIC', Model: 'Deterministic fixture', FocalLength: 50, FNumber: 2.8, ExposureTime: 1 / 125, ISO: 200 })
-    Object.assign(exifContent, { photographedAt: '2026.12.02 12:34:56', equipment: 'P05 SYNTHETIC Deterministic fixture',
+      Make: 'P07 SYNTHETIC', Model: 'Deterministic fixture', FocalLength: 50, FNumber: 2.8, ExposureTime: 1 / 125, ISO: 200 })
+    Object.assign(exifContent, { photographedAt: '2026.12.02 12:34:56', equipment: 'P07 SYNTHETIC Deterministic fixture',
       focalLength: '50mm', aperture: 'f/2.8', shutterSpeed: '1/125', iso: 'ISO200' })
   } else assert.deepEqual(rawExif, {}, `${name}: unexpected EXIF in metadata-free sample`)
   return {
@@ -225,7 +225,7 @@ export async function createFixtures(root) {
     valid: false, format: 'jpeg', mimeType: 'image/jpeg', category: 'corrupt',
     validSignature: true, expectedFailure: 'decode',
   })
-  await add('disguised-invalid.jpg', Buffer.from('P05 deterministic non-image data, not a JPEG.\n'), {
+  await add('disguised-invalid.jpg', Buffer.from('P07 deterministic non-image data, not a JPEG.\n'), {
     valid: false, format: 'invalid', mimeType: 'image/jpeg', category: 'disguised',
     validSignature: false, expectedFailure: 'signature',
   })

@@ -213,6 +213,9 @@ describe('integer export dimensions and safety bounds', () => {
     expect(() => validateExportCanvas(size)).toThrow('未降低尺寸')
     expect(() => validateExportCanvas(size)).toThrow('64,000,000')
     expect(() => validateExportCanvas(size)).toThrow('32767')
+    expect(() => validateExportCanvas(size)).toThrow(new Error(
+      `无法创建或编码 ${size.width} × ${size.height} 的导出画布：可能超出 Canvas 尺寸或内存限制。未降低尺寸。 本工具安全上限为单边 32767 像素、总计 64,000,000 像素。`,
+    ))
   })
 })
 
@@ -301,7 +304,9 @@ describe.each(['offscreen', 'html-canvas'] as const)('%s export pipeline', (path
     await expect(result).rejects.toThrow('JPEG 编码失败')
     await expect(result).rejects.toThrow('4275 × 4566')
     await expect(result).rejects.toThrow('未降低尺寸')
-    await expect(result).rejects.toMatchObject({ cause })
+    await expect(result).rejects.toMatchObject({
+      cause, message: '所选 JPEG 编码失败。无法创建或编码 4275 × 4566 的导出画布：可能超出 Canvas 尺寸或内存限制。未降低尺寸。',
+    })
     expect(encodingSizes).toHaveLength(1)
     expect(decoded.close).toHaveBeenCalledOnce()
     expect(URL.createObjectURL).not.toHaveBeenCalled()
@@ -314,7 +319,9 @@ describe.each(['offscreen', 'html-canvas'] as const)('%s export pipeline', (path
     if (mode === 'transparent') context.getImageData.mockReturnValue({ data: new Uint8ClampedArray([0, 0, 0, 0]) })
     if (path === 'offscreen') vi.spyOn(MockCanvas.prototype, 'getContext').mockReturnValue(context as unknown as CanvasRenderingContext2D)
     else vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(context as unknown as CanvasRenderingContext2D)
-    await expect(renderExport(request, new AbortController().signal)).rejects.toThrow('4275 × 4566')
+    await expect(renderExport(request, new AbortController().signal)).rejects.toMatchObject({
+      message: '无法创建或编码 4275 × 4566 的导出画布：可能超出 Canvas 尺寸或内存限制。未降低尺寸。',
+    })
     expect(style.render).not.toHaveBeenCalled()
     expectNoEncoding()
     expect(decoded.close).toHaveBeenCalledOnce()
@@ -409,7 +416,9 @@ describe('capability fallback, preconditions and font ownership', () => {
       if (mode === 'throw') throw new Error('Canvas context unavailable')
       return null
     })
-    await expect(renderExport(request, new AbortController().signal)).rejects.toThrow('未降低尺寸')
+    await expect(renderExport(request, new AbortController().signal)).rejects.toMatchObject({
+      message: '无法创建或编码 4275 × 4566 的导出画布：可能超出 Canvas 尺寸或内存限制。未降低尺寸。',
+    })
     expect(offscreenCanvases).toHaveLength(1)
     expect(htmlCanvases).toHaveLength(1)
     expect(decoded.close).toHaveBeenCalledOnce()
@@ -460,7 +469,9 @@ describe('capability fallback, preconditions and font ownership', () => {
   })
   it.each([{ width: 3025, height: 4033 }, { width: 2048, height: 1536 }, { width: 4033, height: 3024 }])('rejects changed decoder dimensions $width × $height without rescaling', async (size) => {
     Object.assign(decoded, size)
-    await expect(renderExport(request, new AbortController().signal)).rejects.toThrow('原图重新解码后的方向或尺寸与导入时不一致')
+    await expect(renderExport(request, new AbortController().signal)).rejects.toMatchObject({
+      message: '原图方向或尺寸与导入时不一致，已停止导出。',
+    })
     expect(decoded.close).toHaveBeenCalledOnce()
     expect(style.render).not.toHaveBeenCalled()
     expect(offscreenCanvases).toHaveLength(0)
@@ -477,7 +488,9 @@ describe('capability fallback, preconditions and font ownership', () => {
     const add = vi.spyOn(controller.signal, 'addEventListener')
     const remove = vi.spyOn(controller.signal, 'removeEventListener')
     const progress = vi.fn()
-    await expect(renderExport(request, controller.signal, progress)).rejects.toThrow(mode === 'unavailable' ? '无法确认 Inter 字体已加载' : '字体加载失败')
+    const result = renderExport(request, controller.signal, progress)
+    if (mode === 'unavailable') await expect(result).rejects.toThrow('无法确认 Inter 字体已加载')
+    else await expect(result).rejects.toMatchObject({ message: 'Inter Light / Regular 字体加载失败，已停止绘制预览或导出。' })
     expectNoWork()
     expect(progress).not.toHaveBeenCalled()
     expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[0]![1])

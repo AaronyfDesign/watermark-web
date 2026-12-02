@@ -9,6 +9,7 @@ import { resolve, join, basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createFixtures, verifyExport, comparePreviewToExport } from './fixtures.mjs'
 import { installProbe } from './probe.mjs'
+import { collectUiMicrocopyViolations, uiMicrocopyRules } from '../assertions/ui-microcopy.ts'
 
 // No browser launch, CDP attachment, OS screenshot, activation or security changes.
 // This suite talks ONLY to the existing CatDesk integrated tab through its CLI.
@@ -19,9 +20,9 @@ const editorLink = `a[href="${galleryPath}editor/poetry-of-nature"]`
 const EXIF_KEYS = ['photographedAt', 'equipment', 'focalLength', 'aperture', 'shutterSpeed', 'iso']
 const run = process.env.ACCEPTANCE_RUN ?? 'development'
 assert.match(run, /^[a-z0-9-]+$/u)
-const evidence = resolve('coordination/p06-evidence', run)
+const evidence = resolve('coordination/p07-evidence', run)
 const downloads = process.env.ACCEPTANCE_DOWNLOADS ?? join(homedir(), 'Downloads')
-const report = { base, run, started: new Date().toISOString(), checks: [], commands: [], samples: [], cycles: [], imports: [], health: [] }
+const report = { phase: 'P07', base, run, started: new Date().toISOString(), checks: [], commands: [], samples: [], cycles: [], imports: [], health: [], screenshots: [], uiChecks: [] }
 let disconnected = null
 let lastState = null
 let activeCheck = 'setup'
@@ -31,12 +32,21 @@ let artifacts
 let fixtures
 let sequence = 0
 async function save() { await writeFile(join(evidence, 'report.json'), JSON.stringify(report, null, 2) + '\n') }
-async function action(command) {
+async function action(command, outputPath) {
   if (disconnected) throw new Error(`Browser operations stopped after connection/session failure: ${disconnected.error}`)
   const started = Date.now()
   let stdout
   try {
-    ;({ stdout } = await exec('catdesk', ['browser-action', JSON.stringify(command)], { maxBuffer: 32 * 1024 ** 2, timeout: 90_000 }))
+    const options = { maxBuffer: 32 * 1024 ** 2, timeout: 90_000 }
+    if (outputPath) {
+      // CatDesk embeds a PNG in screenshot JSON and exits immediately after
+      // stdout.write. A regular file descriptor keeps that large write complete;
+      // a pipe can be truncated on exit. Still use the same CLI and integrated tab.
+      await exec('/bin/sh', ['-c', 'exec catdesk browser-action "$1" > "$2"', 'catdesk-screenshot', JSON.stringify(command), outputPath], options)
+      stdout = await readFile(outputPath, 'utf8')
+    } else {
+      ;({ stdout } = await exec('catdesk', ['browser-action', JSON.stringify(command)], options))
+    }
   } catch (error) {
     report.commands.push({ action: command.action, exit: error.code, error: error.stderr || error.message, signal: error.signal, stdout: error.stdout })
     await connectionFailure(`${error.stderr || error.message} ${error.signal ?? ''} ${error.code ?? ''}`, command.action)
@@ -57,7 +67,57 @@ async function action(command) {
 }
 async function evaluate(script) { return (await action({ action: 'evaluate', script })).result }
 async function wait(expression) { await action({ action: 'waitforfunction', expression, timeout: 30_000 }) }
-async function snapshot(name) { const state = await action({ action: 'snapshot', interactive: true }); await writeFile(join(evidence, `${name}.json`), JSON.stringify(state, null, 2)) }
+async function noUiHints(label) {
+  const violations = await evaluate(`(${collectUiMicrocopyViolations.toString()})(document, ${JSON.stringify(uiMicrocopyRules)})`)
+  report.uiChecks.push({ label, at: new Date().toISOString(), violations })
+  await save()
+  assert.deepEqual(violations, [], `P07 UI microcopy regression: ${label}`)
+}
+async function paletteMessage() {
+  return evaluate('document.querySelector(`.palette-settings [role=status]`)?.textContent ?? null')
+}
+async function snapshot(name, capture = false) {
+  const state = await action({ action: 'snapshot', interactive: true })
+  await writeFile(join(evidence, `${name}.json`), JSON.stringify(state, null, 2))
+  await noUiHints(`snapshot: ${name}`)
+  if (!capture) return
+  // CatDesk capture temporarily uses host bounds; repeating identical viewport
+  // parameters can be cached. Trigger a real resize, restore the exact target,
+  // then verify CSS geometry and the unmodified PNG (including full-page height).
+  const viewport = name.startsWith('narrow-') ? { width: 390, height: 844 } : { width: 1440, height: 1000 }
+  await action({ action: 'viewport', ...viewport, width: viewport.width + 1, deviceScaleFactor: 2 })
+  await action({ action: 'viewport', ...viewport, deviceScaleFactor: 2 })
+  const geometry = await evaluate(`({ width:innerWidth,height:innerHeight,dpr:devicePixelRatio,scrollWidth:document.documentElement.scrollWidth,
+    scrollHeight:Math.max(innerHeight,document.documentElement.scrollHeight,document.body.scrollHeight),
+    regions:[...document.querySelectorAll('.style-card,.photo-workspace,.editor-summary,.editor-field,.button')].map(e=>{
+      const r=e.getBoundingClientRect();return {className:e.className,x:r.x,y:r.y,width:r.width,height:r.height}
+    }) })`)
+  assert.equal(geometry.width, viewport.width)
+  assert.equal(geometry.height, viewport.height)
+  assert.equal(geometry.dpr, 2)
+  assert.ok(geometry.scrollWidth <= viewport.width, `Horizontal overflow at ${name}`)
+  for (const region of geometry.regions) {
+    assert.ok(region.width > 0 && region.height > 0, `Empty layout region at ${name}: ${region.className}`)
+    assert.ok(region.x >= 0 && region.x + region.width <= viewport.width + 1, `Clipped region at ${name}: ${region.className}`)
+  }
+  // Capture the current CatDesk WEB page, not the OS desktop or only the canvas.
+  // Keep the raw response so a changed CLI protocol cannot silently lose evidence.
+  const target = join(evidence, `${name}.png`)
+  const screenshot = await action({ action: 'screenshot', fullPage: true, path: target }, join(evidence, `${name}-screenshot.json`))
+  const source = screenshot?.path ?? screenshot?.screenshotPath
+  assert.equal(typeof source, 'string', 'CatDesk screenshot must return a local PNG path; inspect the saved response')
+  assert.ok(source.length > 0, 'CatDesk screenshot path is empty')
+  if (resolve(source) !== target) await copyFile(source, target)
+  const png = await readFile(target)
+  assert.ok(png.length > 24, 'Empty/truncated CatDesk screenshot')
+  assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10], 'CatDesk screenshot is not PNG')
+  const width = png.readUInt32BE(16), height = png.readUInt32BE(20)
+  assert.equal(width, Math.round(viewport.width * geometry.dpr), `Wrong screenshot viewport at ${name}`)
+  assert.ok(Math.abs(height - geometry.scrollHeight * geometry.dpr) <= geometry.dpr, `Incomplete full-page screenshot at ${name}: ${height} vs ${geometry.scrollHeight * geometry.dpr}`)
+  report.screenshots.push({ name, path: target, source, fullPage: true, viewport, geometry, width, height, bytes: png.length, sha256: createHash('sha256').update(png).digest('hex') })
+  await save()
+  await noUiHints(`snapshot: ${name}`)
+}
 async function connectionFailure(error, actionName) {
   if (disconnected || !/CDP|connection closed|not running|ECONN|SIGTERM|SIGKILL/iu.test(error)) return
   disconnected = { error, action: actionName, check: activeCheck, at: new Date().toISOString(), lastState,
@@ -69,7 +129,11 @@ async function connectionFailure(error, actionName) {
   try { disconnected.processes = (await exec('ps', ['-axo', 'pid,ppid,comm'])).stdout.split('\n').filter((line) => /CatDesk|CatPaw Desk|Electron|vite/iu.test(line)) }
   catch (reason) { disconnected.processError = reason.message }
 }
-async function current() { lastState = await evaluate('window.__p05.report()'); return lastState }
+async function current() {
+  lastState = await evaluate('window.__p05.report()')
+  await noUiHints(activeCheck)
+  return lastState
+}
 async function health(label) {
   if (disconnected) throw new Error(`Not executed after transport/session failure: ${disconnected.error}`)
   const value = await evaluate('({url:location.href,visibility:document.visibilityState,ping:window.__p05?.ping?.()??null})')
@@ -146,13 +210,15 @@ async function exifDom(source) {
   const controls = await evaluate(`Array.from(document.querySelectorAll('.editor-fields input'), e => ({
     id:e.id,value:e.value,readOnly:e.readOnly,disabled:e.disabled,type:e.type,
     label:document.getElementById(e.getAttribute('aria-labelledby'))?.textContent,
-    description:document.getElementById(e.getAttribute('aria-describedby'))?.textContent,
+    describedBy:e.getAttribute('aria-describedby'),
     placeholder:e.placeholder,tabIndex:e.tabIndex
   }))`)
   assert.equal(controls.length, 7)
   assert.equal(controls[0].id, 'editor-text-title')
   assert.equal(controls[0].readOnly, false)
   assert.equal(controls[0].disabled, false)
+  assert.equal(controls[0].placeholder, 'POETRY OF NATURE')
+  assert.equal(controls[0].describedBy, null)
   for (const key of EXIF_KEYS) {
     const input = controls.find((control) => control.id === `editor-text-${key}`)
     assert.ok(input, `Missing EXIF field ${key}`)
@@ -160,9 +226,9 @@ async function exifDom(source) {
     assert.equal(input.readOnly, true, `${key} must be readOnly`)
     assert.equal(input.disabled, false, `${key} must remain accessible/copyable`)
     assert.ok(input.label && input.tabIndex >= 0)
-    assert.match(input.description, /来自 EXIF，暂不可修改/u)
+    assert.equal(input.describedBy, null, `${key} must not retain an instructional description`)
     assert.equal(input.value, source.exifContent[key], `${key} differs from the actual source EXIF`)
-    if (!input.value) assert.equal(input.placeholder, '未记录')
+    assert.equal(input.placeholder, '未记录')
   }
   return controls
 }
@@ -189,6 +255,12 @@ async function upload(source) {
   assert.deepEqual(state.errors, [])
   assert.match(state.info, new RegExp(`${source.width} × ${source.height}`))
   assert.equal(JSON.parse(state.palette.paletteColors).length, Number(state.palette.paletteCount))
+  assert.equal(await paletteMessage(), `已提取 ${JSON.parse(state.palette.paletteColors).length} 个主色`)
+  for (const key of ['paletteStatus', 'paletteColors', 'paletteCount', 'paletteJob', 'paletteMode', 'paletteMs', 'paletteTotalMs', 'paletteSample', 'paletteRetained']) {
+    assert.ok(Object.hasOwn(state.palette, key), `Missing palette telemetry: ${key}`)
+  }
+  assert.equal(await evaluate('document.querySelector(`.editor-fields h2`)?.textContent'), '照片设置')
+  assert.equal(await evaluate('document.querySelector(`.export-settings h2`)?.textContent'), '导出设置')
   const sample = state.palette.paletteSample.split('x').map(Number)
   assert.ok(Math.max(...sample) <= 320 && sample[0] * sample[1] <= 30_000)
   const controls = await exifDom(source)
@@ -262,16 +334,16 @@ async function paletteCheck(count) {
   return result
 }
 
-await test('P06 actual integrated-browser acceptance', { timeout: 1_800_000 }, async (t) => {
+await test('P07 actual integrated-browser acceptance', { timeout: 1_800_000 }, async (t) => {
   // Preserve the ENTIRE previous run, including screenshots and downloads, not just JSON.
   const archive = `${evidence}-before-${Date.now()}`
   try { await rename(evidence, archive); report.previousEvidence = archive }
   catch (error) { if (error.code !== 'ENOENT') throw error }
   await mkdir(evidence, { recursive: true })
-  report.testIdentity = Object.fromEntries(await Promise.all(['acceptance.test.mjs', 'probe.mjs', 'fixtures.mjs'].map(async (name) =>
+  report.testIdentity = Object.fromEntries(await Promise.all(['acceptance.test.mjs', 'probe.mjs', 'fixtures.mjs', '../assertions/ui-microcopy.ts'].map(async (name) =>
     [name, createHash('sha256').update(await readFile(new URL(name, import.meta.url))).digest('hex')])))
-  fixtureRoot = await mkdtemp(join(tmpdir(), 'watermark-p06-sources-'))
-  artifacts = await mkdtemp(join(tmpdir(), `watermark-p06-${run}-exports-`))
+  fixtureRoot = await mkdtemp(join(tmpdir(), 'watermark-p07-sources-'))
+  artifacts = await mkdtemp(join(tmpdir(), `watermark-p07-${run}-exports-`))
   report.artifacts = artifacts
   report.host = { platform: platform(), arch: arch(), cpu: cpus()[0]?.model, memory: totalmem() }
   t.after(async () => {
@@ -281,6 +353,7 @@ await test('P06 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
     await rm(artifacts, { recursive: true, force: true })
   })
   fixtures = await createFixtures(fixtureRoot)
+  assert.equal(fixtures.length, 18, 'P07 must retain the complete 18-file matrix')
   // CatDesk can overwrite an identically named existing download instead of
   // appending a suffix. Use a unique source basename per run; never delete or
   // overwrite a user's pre-existing download to make the test pass.
@@ -298,7 +371,9 @@ await test('P06 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
         activeCheck = name
         await health(`check: ${name}`)
         if (report.environment) { assert.equal(await evaluate('!!window.__p05'), true, 'Existing integrated tab/probe was lost'); await resetOptions() }
-        await fn(); report.checks.push({ name, passed: true })
+        await fn()
+        await noUiHints(`check complete: ${name}`)
+        report.checks.push({ name, passed: true })
       }
       catch (error) { report.checks.push({ name, passed: false, error: error.stack }); throw error }
       finally { await save() }
@@ -311,15 +386,40 @@ await test('P06 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
     await snapshot('gallery')
     assert.equal(await evaluate('location.pathname'), galleryPath)
     assert.equal(await evaluate('document.querySelectorAll(`input[type=file]`).length'), 0)
+    assert.equal(await evaluate('document.querySelector(`h1`)?.textContent.trim()'), '选择风格')
+    assert.equal(await evaluate('document.querySelector(`.style-card h2`)?.textContent'), 'POETRY OF NATURE')
+    assert.equal(await evaluate('[...document.querySelectorAll(`h2`)].some(e=>e.textContent.trim()===`风格集`)'), false)
+    assert.equal(await evaluate('document.querySelector(`.style-subtitle`)?.textContent'), '自然成诗')
+    assert.ok(await evaluate('document.querySelector(`.style-sample`)?.getAttribute(`src`)'))
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(editorLink)})?.getAttribute('aria-label')`), '使用此风格：POETRY OF NATURE')
+    await action({ action: 'navigate', url: `${base}/p07-missing` })
+    await wait('document.querySelector(`h1`)?.textContent === `未找到页面或风格`')
+    await snapshot('not-found')
+    await click('.not-found a')
+    await wait(`!!document.querySelector(${JSON.stringify(editorLink)})`)
     report.environment = await evaluate(`(${installProbe.toString()})()`)
     await evaluate(`document.querySelector(${JSON.stringify(editorLink)}).focus()`)
     await action({ action: 'press', key: 'Enter' })
     await wait('!!document.querySelector(`input[type=file]`)')
     await snapshot('editor-empty')
+    assert.equal(await evaluate('document.querySelector(`h1`)?.textContent'), 'POETRY OF NATURE')
+    assert.equal(await evaluate('document.querySelector(`.photo-workspace`)?.getAttribute(`aria-label`)'), '照片上传区域')
+    assert.equal(await evaluate('document.querySelector(`input[type=file]`)?.getAttribute(`aria-label`)'), '选择本地照片')
+    assert.equal(await evaluate('document.querySelector(`.photo-workspace`)?.textContent.trim()'), '选择照片')
+    assert.equal(await evaluate('document.querySelector(`.upload-placeholder button`)?.textContent'), '选择照片')
+    assert.equal(await evaluate('!!document.querySelector(`.photo-toolbar`)'), false)
+    assert.equal(await evaluate('!!document.querySelector(`.editor-summary .summary-preview img`)'), true)
+    assert.equal(await evaluate('!!document.querySelector(`.editor-summary h2, .editor-summary dl`)'), false)
+    assert.equal(await paletteMessage(), null)
+    assert.equal(await evaluate('document.querySelector(`#palette-status`)?.dataset.paletteStatus'), 'idle')
+    assert.equal(await evaluate('document.querySelector(`#palette-status`)?.tagName'), 'DIV')
+    assert.equal(await evaluate('document.querySelector(`#palette-status #palette-count`)?.disabled'), true)
+    assert.equal(await evaluate('!!document.querySelector(`#palette-status p`)'), false)
+    assert.equal(await evaluate('(()=>{const p=document.querySelector(`.palette-settings`).cloneNode(true);p.querySelectorAll(`label, select`).forEach(e=>e.remove());return p.textContent.trim()})()'), '')
     const missing = find('no-exif')
     const source = fixtures.find((fixture) => fixture.category === 'orientation' && fixture.orientation === 6)
     await health('font failure before first font load')
-    await evaluate('window.__p05.fontLoad=document.fonts.load;document.fonts.load=()=>Promise.reject(new Error(`P05 injected font failure`))')
+    await evaluate('window.__p05.fontLoad=document.fonts.load;document.fonts.load=()=>Promise.reject(new Error(`P07 injected font failure`))')
     try {
       await action({ action: 'upload', selector: 'input[type=file]', files: [source.path] })
       await wait('!!document.querySelector(`.photo-preview [role=alert]`) && !document.querySelector(`.export-button`).disabled')
@@ -332,6 +432,7 @@ await test('P06 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
       assert.equal(await evaluate('!!document.querySelector(`.export-receipt`)'), false)
       assert.deepEqual(await evaluate('[...document.querySelectorAll(`.editor-fields input`)].map(e=>e.value)'), fields)
       report.checks.push({ name: 'font failure blocks preview/export without fallback font', state: await current() })
+      await snapshot('font-failure')
     } finally { await evaluate('document.fonts.load=window.__p05.fontLoad;delete window.__p05.fontLoad') }
     // Both absent and populated EXIF remain focusable, selectable and immutable.
     for (const candidate of [missing, source]) {
@@ -353,7 +454,9 @@ await test('P06 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
       assert.equal(after.palette.paletteJob, before.palette.paletteJob)
     }
     await snapshot('editor-loaded')
-    // Preserve seven timed editing samples; only title is editable under P06.
+    assert.equal(await evaluate('document.querySelector(`.photo-toolbar button`)?.textContent'), '更换照片')
+    assert.equal(await evaluate('!!document.querySelector(`.upload-placeholder`)'), false)
+    // Preserve seven timed editing samples; only title is editable under P07.
     for (let i = 0; i < 7; i++) {
       const old = await evaluate('document.querySelector(`canvas`).dataset.renderSequence')
       await evaluate('window.__p05.lines.length=0')
@@ -393,7 +496,7 @@ await test('P06 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
       }
       await upload(source)
       if (['orientation', 'orientation-square', 'large'].includes(source.category)) {
-        assert.match(await evaluate('document.querySelectorAll(`.editor-fields input`)[2].value'), /P05 SYNTHETIC/u)
+        assert.match(await evaluate('document.querySelectorAll(`.editor-fields input`)[2].value'), /P07 SYNTHETIC/u)
       }
       if (source.category === 'light') {
         const colors = JSON.parse((await current()).palette.paletteColors)
@@ -476,6 +579,7 @@ await test('P06 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
       await rm(result.path)
       await save()
     }
+    assert.equal(report.cycles.length, 10, 'P07 must retain all ten replacement/export cycles')
     const heaps = report.cycles.map((state) => state.heap?.used).filter(Number.isFinite)
     assert.equal(heaps.length, 10, 'JS heap telemetry is required for this Chromium run')
     const mean = heaps.reduce((sum, value) => sum + value, 0) / heaps.length
@@ -518,7 +622,7 @@ await test('P06 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
     const fields = await evaluate('[...document.querySelectorAll(`.editor-fields input`)].map(e=>e.value)')
     for (const failure of ['encoding', 'capacity']) {
       await health(`error recovery: ${failure}`)
-      await evaluate(`(()=>{const p=OffscreenCanvas.prototype;window.__p05.originalEncode=p.convertToBlob;window.__p05.originalContext=p.getContext;if(${JSON.stringify(failure)}==='encoding'){p.convertToBlob=()=>Promise.reject(new Error('P05 injected encoder failure'))}else{p.getContext=function(...args){const ctx=window.__p05.originalContext.apply(this,args);if(ctx){ctx.getImageData=()=>{throw new Error('P05 injected allocation failure')}}return ctx}}})()`)
+      await evaluate(`(()=>{const p=OffscreenCanvas.prototype;window.__p05.originalEncode=p.convertToBlob;window.__p05.originalContext=p.getContext;if(${JSON.stringify(failure)}==='encoding'){p.convertToBlob=()=>Promise.reject(new Error('P07 injected encoder failure'))}else{p.getContext=function(...args){const ctx=window.__p05.originalContext.apply(this,args);if(ctx){ctx.getImageData=()=>{throw new Error('P07 injected allocation failure')}}return ctx}}})()`)
       try {
         await click('.export-button')
         await wait('!!document.querySelector(`.export-settings [role=alert]`)')
@@ -528,6 +632,7 @@ await test('P06 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
         assert.deepEqual(await evaluate('[...document.querySelectorAll(`.editor-fields input`)].map(e=>e.value)'), fields)
         assert.equal(await evaluate('!!document.querySelector(`.export-receipt`)'), false)
         report.checks.push({ name: `injected-${failure}`, state })
+        await snapshot(`export-${failure}-failure`)
       } finally {
         await evaluate('OffscreenCanvas.prototype.convertToBlob=window.__p05.originalEncode;OffscreenCanvas.prototype.getContext=window.__p05.originalContext;delete window.__p05.originalEncode;delete window.__p05.originalContext')
       }
@@ -540,13 +645,14 @@ await test('P06 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
     const source = find('no-exif')
     await upload(source)
     const initial = JSON.parse((await current()).palette.paletteColors)
-    await evaluate('window.__p05.fallback(`no-worker`);window.__p05.sampleRead=OffscreenCanvasRenderingContext2D.prototype.getImageData;OffscreenCanvasRenderingContext2D.prototype.getImageData=function(...args){if(this.canvas.width<=320&&this.canvas.height<=320)throw new Error(`P05 injected sample read failure`);return window.__p05.sampleRead.apply(this,args)}')
+    await evaluate('window.__p05.fallback(`no-worker`);window.__p05.sampleRead=OffscreenCanvasRenderingContext2D.prototype.getImageData;OffscreenCanvasRenderingContext2D.prototype.getImageData=function(...args){if(this.canvas.width<=320&&this.canvas.height<=320)throw new Error(`P07 injected sample read failure`);return window.__p05.sampleRead.apply(this,args)}')
     try {
       await select('#palette-count', 4)
       await wait('document.querySelector(`#palette-status`).dataset.paletteStatus===`fallback` && document.querySelector(`canvas`).dataset.paletteColors===document.querySelector(`#palette-status`).dataset.paletteColors')
       const state = await current()
       assert.deepEqual(JSON.parse(state.palette.paletteColors), Array(4).fill('#8a8a84'))
-      assert.match(await evaluate('document.querySelector(`#palette-status`).textContent'), /不代表照片主色/u)
+      assert.equal(await paletteMessage(), '主色提取失败：P07 injected sample read failure')
+      await snapshot('palette-fallback')
       assert.equal(await evaluate('document.querySelector(`.export-button`).disabled'), false)
       report.checks.push({ name: 'palette explicit neutral fallback', state })
     } finally {
@@ -620,6 +726,10 @@ await test('P06 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
     await wait('!document.querySelector(`input[type=file]`)')
     assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true)
     await snapshot('narrow-gallery')
+    await click(editorLink)
+    await wait('!!document.querySelector(`.upload-placeholder`)')
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true)
+    await snapshot('narrow-editor-empty')
     await action({ action: 'viewport', width: 1440, height: 1000 })
   })
   await check('performance budgets are asserted, never downscaled to pass', async () => {
@@ -643,5 +753,33 @@ await test('P06 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
       export100Ms: report.samples.filter((entry) => entry.name === find('large').name && entry.verified.scale === 100).map((entry) => Number(entry.receipt.exportMs)),
       workerMs: report.cycles.map((entry) => Number(entry.palette.paletteMs)), longTasks: report.timings.longTasks,
     }
+  })
+  await t.test('desktop and 390px screenshots match the actual viewport', async () => {
+    activeCheck = 'desktop and 390px screenshots match the actual viewport'
+    try {
+      // Keep direct navigation OUTSIDE the continuous probe run. CatDesk full-page
+      // capture after SPA routing can use host bounds instead of emulated bounds.
+      // Each visual starts at a real URL; no reload masks a functional test result.
+      for (const narrow of [false, true]) {
+        const prefix = narrow ? 'narrow-' : ''
+        await action({ action: 'navigate', url: `${base}/` })
+        await snapshot(`${prefix}gallery`, true)
+        await action({ action: 'navigate', url: `${base}/editor/poetry-of-nature` })
+        await snapshot(`${prefix}editor-empty`, true)
+        const source = fixtures.find((fixture) => fixture.category === 'orientation' && fixture.orientation === 6)
+        await action({ action: 'upload', selector: 'input[type=file]', files: [source.path] })
+        await wait('document.querySelector(`#palette-status`)?.dataset.paletteStatus === `ready` && document.querySelector(`canvas`)?.dataset.paletteColors === document.querySelector(`#palette-status`)?.dataset.paletteColors')
+        await exifDom(source)
+        assert.equal(await paletteMessage(), '已提取 5 个主色')
+        assert.equal(await evaluate('document.querySelectorAll(`[role=alert]`).length'), 0)
+        await snapshot(`${prefix}editor-loaded`, true)
+      }
+      await action({ action: 'navigate', url: `${base}/p07-missing` })
+      await snapshot('not-found', true)
+      report.checks.push({ name: activeCheck, passed: true })
+    } catch (error) {
+      report.checks.push({ name: activeCheck, passed: false, error: error.stack })
+      throw error
+    } finally { await save() }
   })
 })

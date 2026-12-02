@@ -186,6 +186,18 @@ describe.each([4, 5] as const)('%i-swatch real RGBA extraction', (count) => {
     for (let offset = 3; offset < libraryBytes.length; offset += 4) expect(libraryBytes[offset]).toBeGreaterThan(0)
   })
 
+  it('rejects an empty quantizer result with the error only and preserves source pixels', async () => {
+    const pixels = paletteSamples.solid
+    const before = pixels.data.slice()
+    vi.mocked(extractPalette).mockReturnValueOnce([]).mockReturnValueOnce([])
+    expect(() => quantizePalette(pixels, count)).toThrow(new Error('没有获得有效主色。'))
+    await expect(colorThiefExtractor.extractPalette(pixels, count, new AbortController().signal)).rejects.toMatchObject({
+      message: '没有获得有效主色。',
+    })
+    expect(extractPalette).toHaveBeenCalledTimes(2)
+    expect(pixels.data).toEqual(before)
+  })
+
   it('throws a clear error on all-transparent RGBA rather than returning hidden RGB or default swatches', async () => {
     expect(() => quantizePalette(transparencySamples.fullyTransparent, count)).toThrow('照片完全透明，没有可提取的可见颜色')
     await expect(colorThiefExtractor.extractPalette(transparencySamples.fullyTransparent, count, new AbortController().signal)).rejects.toThrow('照片完全透明')

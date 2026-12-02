@@ -108,6 +108,6 @@ export async function readExif(input: Blob): Promise<{ exif: SafeExif; warning?:
     return { exif }
   } catch {
     // Metadata failure is independent from actual image decoding.
-    return { exif: {}, warning: '拍摄信息无法读取，EXIF 字段已保留为空且暂不可修改；照片方向由浏览器解码校正。' }
+    return { exif: {}, warning: '拍摄信息无法读取。' }
   }
 }

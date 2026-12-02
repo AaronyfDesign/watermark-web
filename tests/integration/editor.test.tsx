@@ -17,6 +17,7 @@ import type { PhotoPaletteResult } from '../../src/lib/palette/photo-palette'
 import { usePhotoPalette } from '../../src/lib/palette/use-palette'
 import { poetryOfNatureStyle as style } from '../../src/styles/poetry-of-nature/definition'
 import { testStyle } from '../fixtures/test-style'
+import { collectUiMicrocopyViolations, uiMicrocopyRules } from '../assertions/ui-microcopy'
 import type { WatermarkStyleDefinition } from '../../src/styles/types'
 vi.mock('../../src/lib/image/decode', () => ({ decodePreview: vi.fn() }))
 vi.mock('../../src/lib/image/preview', () => ({ renderPreview: vi.fn() }))
@@ -41,9 +42,9 @@ function expectExifInputs(values: typeof emptyExif) {
     expect(input).toHaveValue(values[key])
     expect(input.readOnly).toBe(true)
     expect(input).toBeEnabled()
-    expect(input).toHaveAttribute('aria-describedby', `${input.id}-description`)
-    expect(input).toHaveAccessibleDescription('来自 EXIF，暂不可修改')
-    expect(document.getElementById(`${input.id}-description`)).toBeVisible()
+    expect(input).not.toHaveAttribute('aria-describedby')
+    expect(input).not.toHaveAccessibleDescription()
+    expect(document.getElementById(`${input.id}-description`)).not.toBeInTheDocument()
     expect(input).toHaveAttribute('placeholder', '未记录')
   }
 }
@@ -77,14 +78,37 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 function paletteStatus(): HTMLElement {
-  const status = document.querySelector<HTMLElement>('.palette-status')
+  const status = document.getElementById('palette-status')
   if (!status) throw new Error('Palette status element is missing')
   return status
+}
+function expectNoHints() { expect(collectUiMicrocopyViolations(document, uiMicrocopyRules)).toEqual([]) }
+function expectPaletteMessage(message: string | null) {
+  const settings = paletteStatus()
+  expect(settings.tagName).toBe('DIV')
+  expect(settings).toHaveClass('palette-settings')
+  expect(settings).not.toHaveAttribute('role')
+  expect(settings.querySelector('select')).toBe(screen.getByRole('combobox', { name: '主色块数量' }))
+  const messages = settings.querySelectorAll('p[role="status"]')
+  expect(messages).toHaveLength(message === null ? 0 : 1)
+  if (message !== null) {
+    expect(messages[0]).toBeVisible()
+    expect(messages[0]).toHaveAttribute('aria-live', 'polite')
+    expect(messages[0]).toHaveAttribute('aria-atomic', 'true')
+    expect(messages[0]!.textContent).toBe(message)
+  } else {
+    expect(settings.querySelector('p')).not.toBeInTheDocument()
+    const copy = settings.cloneNode(true) as HTMLElement
+    for (const control of copy.querySelectorAll('label, select')) control.remove()
+    expect(copy.textContent?.trim()).toBe('')
+  }
+  expectNoHints()
 }
 async function dropPhoto(image: LoadedPhoto) {
   await act(async () => {
     fireEvent.drop(screen.getByRole('region', { name: '照片上传区域' }), { dataTransfer: { files: [image.file] } })
   })
+  expectNoHints()
 }
 const frames = new Map<number, FrameRequestCallback>()
 const timings: PreviewTimings = { drawMs: 7, commitMs: 2, fontMs: 3 }
@@ -110,6 +134,7 @@ function photo(name = 'one.jpg'): LoadedPhoto {
 }
 async function frame() {
   await act(async () => { const jobs = [...frames.values()]; frames.clear(); for (const job of jobs) job(0) })
+  expectNoHints()
 }
 async function advance(ms: number) {
   await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
@@ -165,6 +190,73 @@ afterEach(() => {
 })
 
 describe('real editor wiring and scheduled previews', () => {
+  it('retains the import status and real photo data without instructional tails', async () => {
+    const image = photo('business-data.jpg')
+    const pending = deferred<LoadedPhoto>()
+    vi.mocked(decodePreview).mockReturnValueOnce(pending.promise)
+    render(<MemoryRouter><EditorPage style={style} /></MemoryRouter>)
+    await dropPhoto(image)
+    expect(screen.getByRole('status').textContent).toBe('正在读取照片…')
+    expect(screen.getByRole('status')).toBeVisible()
+    expect(screen.getByRole('button', { name: '选择照片' })).toBeEnabled()
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    await act(async () => pending.resolve(image))
+    await frame()
+    const info = document.querySelector('.photo-info')
+    expect(info).toBeVisible()
+    expect(info).toHaveTextContent(image.file.name)
+    expect(info).toHaveTextContent('6000 × 4000')
+    expect(info).toHaveTextContent('2048 × 1365')
+    expect(info).toHaveAttribute('data-decode-ms', image.decodeMs.toFixed(1))
+    expect(info).toHaveAttribute('data-decode-path', image.decodePath)
+    const replace = screen.getByRole('button', { name: '更换照片' })
+    expect(replace).toBeEnabled()
+    expect(replace.closest('.photo-toolbar')).toBeInTheDocument()
+    expect(document.querySelector('.upload-placeholder')).not.toBeInTheDocument()
+    expectPaletteMessage('已提取 5 个主色')
+  })
+
+  it('keeps the choose-photo button and keyboard focus through loading, failure and first successful import', async () => {
+    const image = photo()
+    const pending = deferred<LoadedPhoto>()
+    vi.mocked(decodePreview).mockRejectedValueOnce(new Error('图片解码失败')).mockReturnValueOnce(pending.promise)
+    render(<MemoryRouter><EditorPage style={style} /></MemoryRouter>)
+    const choose = screen.getByRole('button', { name: '选择照片' })
+    choose.focus()
+    await dropPhoto(image)
+    expect(screen.getByRole('alert')).toHaveTextContent('图片解码失败')
+    expect(choose).toHaveFocus()
+    await dropPhoto(image)
+    expect(choose).toHaveFocus()
+    expect(screen.getByRole('button', { name: '选择照片' })).toBe(choose)
+    await act(async () => pending.resolve(image))
+    await frame()
+    expect(screen.getByRole('button', { name: '更换照片' })).toBe(choose)
+    expect(choose).toHaveFocus()
+  })
+
+  it('preserves business values matching deleted copy through import, title editing and export without false positives', async () => {
+    const image = { ...photo('请更换照片.jpg'), metadata: { equipment: '来自 EXIF，暂不可修改' } }
+    vi.mocked(decodePreview).mockResolvedValueOnce(image)
+    render(<MemoryRouter><EditorPage style={style} /></MemoryRouter>)
+    await dropPhoto(image)
+    await frame()
+    expect(screen.getByText('请更换照片.jpg')).toBeVisible()
+    expectExifInputs({ ...emptyExif, equipment: image.metadata.equipment })
+    const title = screen.getByRole('textbox', { name: '标题' })
+    fireEvent.change(title, { target: { value: '请刷新后重试' } })
+    await frame()
+    expect(title).toHaveValue('请刷新后重试')
+    const content = vi.mocked(renderPreview).mock.calls.at(-1)![2]
+    expect(content).toMatchObject({ title: '请刷新后重试', equipment: image.metadata.equipment })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '导出并下载' })) })
+    expect(vi.mocked(renderExport).mock.calls[0]![0].content).toBe(content)
+    expect(screen.getByText(/已生成并发起下载/)).toHaveTextContent('请更换照片-poetry-of-nature-100pct.jpg')
+    expectNoHints()
+    expect(decodePreview).toHaveBeenCalledOnce()
+    expect(extractPhotoPalette).toHaveBeenCalledOnce()
+  })
+
   it('uploads six readonly EXIF values, edits only the title, exports the same content and releases replacement resources', async () => {
     const metadata = formatExif({ DateTimeOriginal: '2026:12:02 09:30:05', Make: 'NIKON CORPORATION', Model: 'NIKON Z 8', FocalLength: 61, FNumber: 5, ExposureTime: 0.02, ISO: 5000 })
     expect(metadata).toEqual(exifValues)
@@ -195,6 +287,10 @@ describe('real editor wiring and scheduled previews', () => {
     expect(title).not.toHaveAttribute('readonly')
     expect(title).toBeEnabled()
     expect(title).toHaveAttribute('id', 'editor-text-title')
+    expect(title).toHaveAttribute('placeholder', 'POETRY OF NATURE')
+    expect(title).not.toHaveAttribute('aria-describedby')
+    expect(screen.getByRole('heading', { level: 2, name: '照片设置' })).toBeVisible()
+    expect(screen.getByRole('heading', { level: 2, name: '导出设置' })).toBeVisible()
     fireEvent.change(title, { target: { value: 'Poetry of winter' } })
     const typing = user.type(title, '!')
     await vi.advanceTimersByTimeAsync(0)
@@ -310,7 +406,8 @@ describe('real editor wiring and scheduled previews', () => {
     await act(async () => {
       fireEvent.drop(drop, { dataTransfer: { files: [new File(['bad'], 'bad.jpg')] } })
     })
-    expect(screen.getByRole('alert')).toHaveTextContent('图片解码失败')
+    expect(screen.getByRole('alert').textContent).toBe('图片解码失败：文件损坏')
+    expectNoHints()
     expect(previewCanvas()).toBeVisible()
     expect(previewCanvas()).toBe(goodPreview)
     expect(previewCanvas()).toHaveAttribute('data-render-sequence', goodSequence)
@@ -328,7 +425,8 @@ describe('real editor wiring and scheduled previews', () => {
     await act(async () => {
       fireEvent.drop(screen.getByRole('region', { name: '照片上传区域' }), { dataTransfer: { files: [new File(['x'], 'x.svg')] } })
     })
-    expect(screen.getByRole('alert')).toHaveTextContent('不支持')
+    expect(screen.getByRole('alert').textContent).toBe('不支持的文件格式')
+    expectNoHints()
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     expect(screen.queryByRole('img', { name: '当前照片的水印编辑预览' })).not.toBeInTheDocument()
   })
@@ -370,7 +468,8 @@ describe('real editor wiring and scheduled previews', () => {
     vi.mocked(renderPreview).mockRejectedValueOnce(new Error('Inter Light / Regular 字体加载失败，已停止绘制预览'))
     render(<PhotoPreview photo={photo()} style={style} content={style.defaultContent} revision={1} palette={colors} />)
     await frame()
-    expect(screen.getByRole('alert')).toHaveTextContent('字体加载失败')
+    expect(screen.getByRole('alert').textContent).toBe('Inter Light / Regular 字体加载失败，已停止绘制预览')
+    expectNoHints()
     expect([previewCanvas().width, previewCanvas().height]).toEqual([0, 0])
     expect(previewCanvas()).not.toHaveAttribute('data-revision')
     expect(previewCanvas()).not.toHaveAttribute('data-render-sequence')
@@ -509,7 +608,7 @@ describe('direct canvas commits and lifecycle', () => {
     expect(canvasContexts.get(canvas)!.drawImage).toHaveBeenCalledOnce()
     expect(width).not.toHaveBeenCalled()
     expect(height).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert')).toHaveTextContent(reason instanceof Error ? reason.message : '预览绘制失败，请重试。')
+    expect(screen.getByRole('alert').textContent).toBe(reason instanceof Error ? reason.message : '预览绘制失败。')
     view.rerender(<PhotoPreview photo={image} style={custom} content={{ ...style.defaultContent, title: 'recovered' }} revision={3} palette={colors} />)
     await frame()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -933,7 +1032,7 @@ describe('style-declared editor controls', () => {
     vi.mocked(decodePreview).mockResolvedValueOnce(first).mockResolvedValueOnce(second)
     render(<MemoryRouter><EditorPage style={availableStyle} /></MemoryRouter>)
     expect(screen.queryByRole('combobox', { name: '主色块数量' })).not.toBeInTheDocument()
-    expect(document.querySelector('.palette-status')).toBeNull()
+    expect(document.getElementById('palette-status')).toBeNull()
     await dropPhoto(first)
     expect(screen.getByLabelText('测试说明')).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: '测试数量' })).toHaveValue('4')
@@ -962,7 +1061,7 @@ describe('style-declared editor controls', () => {
     await dropPhoto(image)
     expect(screen.getByLabelText('标题')).toBeInTheDocument()
     await frame()
-    expect(document.querySelector('.palette-status')).toBeNull()
+    expect(document.getElementById('palette-status')).toBeNull()
     expect(screen.queryByRole('combobox', { name: '主色块数量' })).not.toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: '尺寸比例' })).toHaveValue('100')
     expect(screen.getByRole('combobox', { name: '导出格式' })).toHaveValue('image/jpeg')
@@ -978,7 +1077,7 @@ describe('style-declared editor controls', () => {
       ...style,
       defaultContent: { ...style.defaultContent, choice: 4 },
       fields: [...style.fields, {
-        key: 'choice', label: '通用选项', type: 'select', description: '保留原始值类型',
+        key: 'choice', label: '通用选项', type: 'select',
         options: [
           { label: '数字四', value: 4 }, { label: '字符串四', value: '4' },
           { label: '开启', value: true }, { label: '关闭', value: false },
@@ -992,8 +1091,9 @@ describe('style-declared editor controls', () => {
     expect(paletteStatus()).toHaveAttribute('data-palette-status', 'ready')
     const select = screen.getByRole('combobox', { name: '通用选项' })
     expect(select).toHaveValue('4')
-    expect(select).toHaveAccessibleDescription('保留原始值类型')
-    expect(screen.getByText('保留原始值类型')).toBeVisible()
+    expect(select).not.toHaveAttribute('aria-describedby')
+    expect(select).not.toHaveAccessibleDescription()
+    expectNoHints()
     for (const [label, value] of [['字符串四', '4'], ['数字四', 4], ['开启', true], ['关闭', false]] as const) {
       const selection = user.selectOptions(select, screen.getByRole('option', { name: label }))
       await vi.advanceTimersByTimeAsync(0)
@@ -1014,7 +1114,7 @@ describe('style-declared editor controls', () => {
   })
 })
 
-describe('P03 photo palette integration', () => {
+describe('P07 photo palette integration', () => {
   it('starts at five with no invented colors, remains editable while pending, and exposes one verifiable status', async () => {
     const image = photo()
     const pending = deferred<PhotoPaletteResult>()
@@ -1025,11 +1125,17 @@ describe('P03 photo palette integration', () => {
     expect(screen.getByRole('combobox', { name: '主色块数量' })).toBeDisabled()
     expect(paletteStatus()).toHaveAttribute('data-palette-status', 'idle')
     expect(paletteStatus()).toHaveAttribute('data-palette-colors', '[]')
+    expectPaletteMessage(null)
+    expect(paletteStatus()).not.toHaveAttribute('role', 'status')
+    expect(paletteStatus()).toHaveAttribute('data-palette-count', '5')
+    expect(Number(paletteStatus().dataset.paletteJob)).toBeGreaterThan(0)
+    for (const attribute of ['mode', 'ms', 'total-ms', 'sample']) expect(paletteStatus()).toHaveAttribute(`data-palette-${attribute}`, '')
+    expect(paletteStatus()).toHaveAttribute('data-palette-retained', 'false')
     expect(extractPhotoPalette).not.toHaveBeenCalled()
     await dropPhoto(image)
     expect(paletteStatus()).toHaveAttribute('data-palette-status', 'extracting')
     expect(paletteStatus()).toHaveAttribute('data-palette-colors', '[]')
-    expect(paletteStatus()).toHaveTextContent('首次提取，色板暂为空')
+    expectPaletteMessage('正在提取主色…')
     expect(screen.getByRole('combobox', { name: '主色块数量' })).toBeEnabled()
     await frame()
     expect(vi.mocked(renderPreview).mock.calls.at(-1)![4]).toEqual([])
@@ -1041,7 +1147,8 @@ describe('P03 photo palette integration', () => {
     await act(async () => pending.resolve(paletteResult()))
     await frame()
     const status = paletteStatus()
-    expect(document.querySelectorAll('.palette-status')).toHaveLength(1)
+    expect(document.querySelectorAll('#palette-status')).toHaveLength(1)
+    expectPaletteMessage('已提取 5 个主色')
     expect(status).toHaveAttribute('data-palette-status', 'ready')
     expect(status).toHaveAttribute('data-palette-colors', JSON.stringify(colors))
     expect(status).toHaveAttribute('data-palette-count', '5')
@@ -1054,7 +1161,8 @@ describe('P03 photo palette integration', () => {
     expect(vi.mocked(renderPreview).mock.calls.at(-1)![4]).toBe(colors)
     expect(extractPhotoPalette).toHaveBeenCalledOnce()
     expect(screen.queryByText(/占位色/)).not.toBeInTheDocument()
-    expect(screen.getByText(/支持原图重新绘制导出/)).toBeVisible()
+    expect(screen.queryByText(/支持原图重新绘制导出/)).not.toBeInTheDocument()
+    expectNoHints()
     expect(screen.getByRole('button', { name: '导出并下载' })).toBeEnabled()
   })
 
@@ -1077,7 +1185,7 @@ describe('P03 photo palette integration', () => {
     expect(paletteStatus()).toHaveAttribute('data-palette-count', '4')
     expect(paletteStatus()).toHaveAttribute('data-palette-colors', JSON.stringify(colors))
     expect(paletteStatus()).toHaveAttribute('data-palette-retained', 'true')
-    expect(paletteStatus()).toHaveTextContent('非本次提取结果')
+    expectPaletteMessage('正在提取主色…')
     for (const attribute of ['mode', 'ms', 'total-ms', 'sample']) expect(paletteStatus()).toHaveAttribute(`data-palette-${attribute}`, '')
     expect(Number(paletteStatus().getAttribute('data-palette-job'))).toBeGreaterThan(firstJob)
     fireEvent.change(select, { target: { value: '4' } })
@@ -1113,7 +1221,7 @@ describe('P03 photo palette integration', () => {
     expect(firstSignal.aborted).toBe(true)
     expect(first.release).toHaveBeenCalledOnce()
     expect(paletteStatus()).toHaveAttribute('data-palette-colors', JSON.stringify(colors))
-    expect(paletteStatus()).toHaveTextContent('暂时保留上一版色板')
+    expectPaletteMessage('正在提取主色…')
     await frame()
     expect(vi.mocked(renderPreview).mock.calls.at(-1)![0]).toBe(second)
     expect(vi.mocked(renderPreview).mock.calls.at(-1)![4]).toBe(colors)
@@ -1126,9 +1234,7 @@ describe('P03 photo palette integration', () => {
     expect(paletteStatus()).toHaveAttribute('data-palette-sample', '')
     expect(paletteStatus()).toHaveAttribute('data-palette-retained', 'false')
     expect(Number(paletteStatus().getAttribute('data-palette-total-ms'))).toBeGreaterThanOrEqual(0)
-    expect(paletteStatus()).toHaveTextContent('无法读取像素')
-    expect(paletteStatus()).toHaveTextContent('中性灰')
-    expect(paletteStatus()).toHaveTextContent('不代表照片主色')
+    expectPaletteMessage('主色提取失败：无法读取像素')
     await frame()
     expect(vi.mocked(renderPreview).mock.calls.at(-1)![4]).toEqual(gray)
     fireEvent.change(screen.getByLabelText('标题'), { target: { value: 'Still editable' } })
@@ -1138,6 +1244,7 @@ describe('P03 photo palette integration', () => {
     })
     expect(paletteStatus()).toHaveAttribute('data-palette-status', 'ready')
     expect(paletteStatus()).toHaveAttribute('data-palette-colors', JSON.stringify(colors.slice(0, 4)))
+    expectPaletteMessage('已提取 4 个主色')
   })
 
   it.each([4, 5] as const)('uses exactly %i neutral grays when first extraction fails', async (count) => {
@@ -1153,8 +1260,7 @@ describe('P03 photo palette integration', () => {
     expect(paletteStatus()).toHaveAttribute('data-palette-status', 'fallback')
     expect(paletteStatus()).toHaveAttribute('data-palette-count', String(count))
     expect(paletteStatus()).toHaveAttribute('data-palette-colors', JSON.stringify(Array.from({ length: count }, () => '#8a8a84')))
-    expect(paletteStatus()).toHaveTextContent('无法提取照片主色')
-    expect(paletteStatus()).toHaveTextContent('中性灰')
+    expectPaletteMessage('主色提取失败：无法提取照片主色。')
   })
 
   it.each(['resolve', 'reject'] as const)('ignores stale photo tasks that %s after the newest photo is ready', async (outcome) => {

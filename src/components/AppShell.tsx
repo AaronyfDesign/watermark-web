@@ -25,13 +25,8 @@ export function AppShell() {
           </svg>
           <span>watermark<span className="brand-dot">.</span></span>
         </Link>
-        <span className="header-caption">给照片，一点留白</span>
       </header>
       <main id="main-content"><Outlet /></main>
-      <footer className="site-footer">
-        <span>为值得珍藏的瞬间而作。</span>
-        <span className="footer-note">WATERMARK STUDIO <span aria-hidden="true">/</span> P01 · 风格选择</span>
-      </footer>
     </div>
   )
 }

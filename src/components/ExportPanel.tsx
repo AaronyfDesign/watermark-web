@@ -60,7 +60,7 @@ export function ExportPanel({ photo, style, content, palette, ready, loading }: 
       // Retain metrics only; never retain the full Blob or original bitmap in state.
       if (mounted.current) setReceipt({ layout: result.layout, format: result.format, path: result.path, elapsedMs: result.elapsedMs, bytes: result.blob.size, filename })
     } catch (reason: unknown) {
-      if (mounted.current && !controller.signal.aborted) setError(reason instanceof Error ? reason.message : '导出失败，请重试。')
+      if (mounted.current && !controller.signal.aborted) setError(reason instanceof Error ? reason.message : '导出失败。')
     } finally {
       if (active.current === controller) {
         active.current = null
@@ -73,9 +73,7 @@ export function ExportPanel({ photo, style, content, palette, ready, loading }: 
   const dimensions = exportDimensions(photo.original, options.scale)
   const layout = style.computeLayout(dimensions.width, dimensions.height)
   return <section className="summary-content export-settings" aria-label="导出设置" aria-busy={busy}>
-    <p className="eyebrow">TAKE YOUR FRAME WITH YOU</p>
-    <h2>把这一刻，带走</h2>
-    <p>从原始照片重新绘制，不放大预览。100% 保留照片原像素，白色外框额外增加。</p>
+    <h2>导出设置</h2>
     <label className="editor-field"><span>尺寸比例</span>
       <select value={options.scale} disabled={busy} onChange={(event) => {
         const scale = EXPORT_SCALES.find((value) => String(value) === event.currentTarget.value)
@@ -89,9 +87,8 @@ export function ExportPanel({ photo, style, content, palette, ready, loading }: 
       }}><option value="image/jpeg">JPEG</option><option value="image/png">PNG</option></select>
     </label>
     <label className="editor-field"><span>JPEG 质量 <output>{options.quality}%</output></span>
-      <input type="range" min="10" max="100" step="1" value={options.quality} disabled={busy || options.format === 'image/png'} aria-label="JPEG 质量" aria-describedby="export-quality-help"
+      <input type="range" min="10" max="100" step="1" value={options.quality} disabled={busy || options.format === 'image/png'} aria-label="JPEG 质量"
         onChange={(event) => setOptions({ ...options, quality: Number(event.currentTarget.value) })} />
-      <small id="export-quality-help">{options.format === 'image/png' ? 'PNG 为无损格式，不使用 JPEG 质量参数。' : '仅改变编码质量与文件大小，不改变照片像素尺寸。'}</small>
     </label>
     <dl className="photo-info export-dimensions">
       <div><dt>照片区域</dt><dd>{dimensions.width} × {dimensions.height} px</dd></div>
@@ -100,14 +97,12 @@ export function ExportPanel({ photo, style, content, palette, ready, loading }: 
     <button type="button" className="button button-primary export-button" disabled={busy || loading || !ready} onClick={() => { void startExport() }}>
       {busy ? '导出中…' : error ? '重试导出' : '导出并下载'}
     </button>
-    {!ready && <p className="export-help">等待当前照片的主色处理完成后即可导出。</p>}
-    {busy && <p className="editor-status" role="status">{PHASES[phase]}请勿重复提交；编辑内容或换图将取消本次导出。</p>}
-    {error && <p className="editor-error" role="alert">{error} 编辑内容已保留，可以重试。</p>}
+    {busy && <p className="editor-status" role="status">{PHASES[phase]}</p>}
+    {error && <p className="editor-error" role="alert">{error}</p>}
     {receipt && <p className="export-receipt" role="status" data-export-bytes={receipt.bytes} data-export-ms={receipt.elapsedMs.toFixed(1)}
       data-export-filename={receipt.filename} data-export-format={receipt.format} data-export-path={receipt.path} data-export-photo={`${receipt.layout.photo.width}x${receipt.layout.photo.height}`}
       data-export-canvas={`${receipt.layout.canvas.width}x${receipt.layout.canvas.height}`}>
       已生成并发起下载 · {(receipt.bytes / 1024 / 1024).toFixed(2)} MiB（{receipt.bytes.toLocaleString('en-US')} 字节） · {(receipt.elapsedMs / 1000).toFixed(2)} 秒<br />{receipt.filename}
     </p>}
-    <p className="export-help">导出不复制原始 EXIF 或 GPS 元数据。浏览器可能询问保存位置；下载完成后可在下载列表中查看。</p>
   </section>
 }

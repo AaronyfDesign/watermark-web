@@ -30,7 +30,7 @@ export function quantizePalette(image: PalettePixels, count: PaletteCount): Pale
   const clusters = (result ?? []).filter((color) => color.population > 0)
     .map((color) => ({ color: color.hex(), population: color.population, proportion: color.proportion }))
     .sort((a, b) => b.population - a.population || parseInt(a.color.slice(1), 16) - parseInt(b.color.slice(1), 16))
-  if (!clusters.length) throw new Error('没有获得有效主色，请更换照片。')
+  if (!clusters.length) throw new Error('没有获得有效主色。')
   // Repeat only for display, keeping each cluster's copies together in the
   // population/hex order above. Real cluster populations stay unchanged.
   const repeats = Math.floor(count / clusters.length)

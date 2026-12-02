@@ -91,8 +91,12 @@ describe('actual decoder and bounded preview', () => {
     await expect(validateImage(new NodeFile([bytes], 'wrong.extension') as unknown as File)).resolves.toBeUndefined()
   })
   it('rejects SVG/GIF/disguised and empty files', async () => {
-    await expect(validateImage(new NodeFile(['<svg/>'], 'fake.jpg', { type: 'image/jpeg' }) as unknown as File)).rejects.toThrow('不支持')
-    await expect(validateImage(new NodeFile([], 'empty.jpg') as unknown as File)).rejects.toThrow('文件为空')
+    for (const bytes of ['<svg/>', 'GIF89a', 'not an image']) {
+      await expect(validateImage(new NodeFile([bytes], 'fake.jpg', { type: 'image/jpeg' }) as unknown as File)).rejects.toMatchObject({
+        message: '不支持的文件格式（仅支持 JPEG、PNG、WebP）。',
+      })
+    }
+    await expect(validateImage(new NodeFile([], 'empty.jpg') as unknown as File)).rejects.toMatchObject({ message: '文件为空。' })
   })
 })
 

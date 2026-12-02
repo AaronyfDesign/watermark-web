@@ -28,7 +28,7 @@ export class PhotoImporter {
       else callbacks.success(id, photo)
     } catch (error) {
       if (id === this.version && !controller.signal.aborted) {
-        callbacks.failure(id, error instanceof Error ? error.message : '图片加载失败，请重试。')
+        callbacks.failure(id, error instanceof Error ? error.message : '图片加载失败。')
       }
     }
   }

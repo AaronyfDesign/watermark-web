@@ -33,7 +33,6 @@ export function createStyleRegistry(
 
     byId.set(definition.id, Object.freeze({
       ...definition,
-      tags: Object.freeze([...definition.tags]),
       defaultContent: Object.freeze({ ...definition.defaultContent }),
       fields: Object.freeze(definition.fields.map((field) => Object.freeze(
         field.type === 'select'

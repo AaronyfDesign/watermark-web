@@ -42,7 +42,7 @@ export function exportDimensions(original: Dimensions, scale: ExportScale): Dime
 }
 
 function capacityMessage({ width, height }: Dimensions): string {
-  return `无法创建或编码 ${width} × ${height} 的导出画布：可能超出当前浏览器 Canvas 尺寸或可用内存限制。未降低尺寸，请手动选择较小比例或换用浏览器后重试。`
+  return `无法创建或编码 ${width} × ${height} 的导出画布：可能超出 Canvas 尺寸或内存限制。未降低尺寸。`
 }
 
 export function validateExportCanvas(size: Dimensions): void {
@@ -122,7 +122,7 @@ export async function renderExport(request: ExportRequest, signal: AbortSignal, 
     decoded = await decodeOriginal(file, signal)
     signal.throwIfAborted()
     if (decoded.dimensions.width !== original.width || decoded.dimensions.height !== original.height) {
-      throw new Error('原图重新解码后的方向或尺寸与导入时不一致，已停止导出；请重新选择照片或更换浏览器。')
+      throw new Error('原图方向或尺寸与导入时不一致，已停止导出。')
     }
     progress('drawing')
     const target = createCanvas(layout.canvas)

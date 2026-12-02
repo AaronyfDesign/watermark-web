@@ -58,6 +58,21 @@ describe('style registry', () => {
     expect(style?.defaultContent).not.toBe(testStyle.defaultContent)
   })
 
+  it('keeps style names and thumbnails but has no explanatory metadata in any registered style or field', () => {
+    const registry = createStyleRegistry([...styleRegistry.styles, testStyle])
+    for (const definition of registry.styles) {
+      expect(definition.name).not.toBe('')
+      expect(definition.subtitle).not.toBe('')
+      expect(definition.thumbnail).not.toBe('')
+      expect(definition.thumbnailAlt).not.toBe('')
+      for (const key of ['description', 'sampleCaption', 'tags']) expect(definition).not.toHaveProperty(key)
+      for (const field of definition.fields) expect(field).not.toHaveProperty('description')
+    }
+    expect(poetryOfNatureStyle.fields.find((field) => field.key === 'title')).toMatchObject({
+      type: 'text', placeholder: 'POETRY OF NATURE', maxLength: 120,
+    })
+  })
+
   it('allows an empty collection', () => {
     expect(createStyleRegistry([]).styles).toEqual([])
   })
@@ -69,7 +84,8 @@ describe('style registry', () => {
     const managed = poetryOfNatureStyle.fields.filter((field) => isExifManagedField(field.key))
     expect(managed.map(({ key }) => key)).toEqual(EXIF_MANAGED_FIELDS)
     for (const field of managed) {
-      expect(field).toMatchObject({ type: 'text', placeholder: '未记录', description: '来自 EXIF，暂不可修改' })
+      expect(field).toMatchObject({ type: 'text', placeholder: '未记录' })
+      expect(field).not.toHaveProperty('description')
       expect(poetryOfNatureStyle.defaultContent[field.key]).toBe('')
     }
     expect(JSON.stringify(poetryOfNatureStyle.defaultContent)).not.toMatch(/gps|latitude|longitude/i)
