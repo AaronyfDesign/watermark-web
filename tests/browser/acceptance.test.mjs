@@ -122,11 +122,12 @@ async function verifyGalleryCover(label) {
 }
 async function verifyEditorCover() {
   await wait('!!document.querySelector(`.summary-preview img`)?.complete && document.querySelector(`.summary-preview img`)?.naturalWidth > 0')
-  const image = await evaluate(`(()=>{const img=document.querySelector('.summary-preview img'),r=img.getBoundingClientRect();return {width:img.naturalWidth,height:img.naturalHeight,ratio:r.width/r.height,fit:getComputedStyle(img).objectFit,src:img.currentSrc}})()`)
-  assert.deepEqual([image.width, image.height], [1447, 2570])
+  const image = await evaluate(`(()=>{const img=document.querySelector('.summary-preview img'),r=img.getBoundingClientRect();return {width:img.naturalWidth,height:img.naturalHeight,ratio:r.width/r.height,fit:getComputedStyle(img).objectFit,src:img.currentSrc,path:location.pathname}})()`)
+  const isIam = image.path.endsWith('/editor/i-am-slogan')
+  assert.deepEqual([image.width, image.height], isIam ? [1200, 800] : [1447, 2570])
   assert.ok(Math.abs(image.ratio - image.width / image.height) < 0.002)
   assert.notEqual(image.fit, 'cover')
-  assert.match(image.src, /\/cover(?:-[\w-]+)?\.webp$/u)
+  assert.match(image.src, isIam ? /(?:\/sample(?:-[\w-]+)?\.svg$|^data:image\/svg\+xml;base64,)/u : /\/cover(?:-[\w-]+)?\.webp$/u)
 }
 async function snapshot(name, capture = false) {
   const state = await action({ action: 'snapshot', interactive: true })
