@@ -12,6 +12,8 @@ export const EXIF_OPTIONS = {
   translateValues: false, reviveValues: false,
 }
 
+export const ORIENTATION_OPTIONS = { ...EXIF_OPTIONS, pick: ['Orientation'], exif: false }
+
 export const EXIF_MANAGED_FIELDS = Object.freeze([
   'photographedAt', 'equipment', 'focalLength', 'aperture', 'shutterSpeed', 'iso',
 ] as const)
@@ -93,6 +95,20 @@ export async function exifInput(input: Blob): Promise<Blob | undefined> {
     offset = start + length + (length % 2)
   }
   return undefined
+}
+
+/** Orientation-only styles never read or format photographic display metadata. */
+export async function readOrientation(input: Blob): Promise<{ orientation: number; warning?: string }> {
+  try {
+    const source = await exifInput(input)
+    const result: unknown = source ? await parse(source, ORIENTATION_OPTIONS) : undefined
+    const value = result && typeof result === 'object' && Object.hasOwn(result, 'Orientation')
+      ? (result as Record<string, unknown>).Orientation : undefined
+    return { orientation: normalizeOrientation(value) }
+  } catch {
+    // Native image decoders still apply orientation; a metadata failure is non-fatal.
+    return { orientation: 1, warning: '照片方向信息无法读取。' }
+  }
 }
 
 export async function readExif(input: Blob): Promise<{ exif: SafeExif; warning?: string }> {

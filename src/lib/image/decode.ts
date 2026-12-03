@@ -1,4 +1,4 @@
-import { formatExif, normalizeOrientation, readExif } from './exif'
+import { formatExif, normalizeOrientation, readExif, readOrientation } from './exif'
 import type { StyleContent } from '../../styles/types'
 
 export const PREVIEW_MAX_EDGE = 2048
@@ -106,11 +106,11 @@ export async function decodeOriginal(file: File, signal: AbortSignal): Promise<O
 }
 
 /** Both native paths apply EXIF exactly once. Never rotate an already oriented source. */
-export async function decodePreview(file: File, signal: AbortSignal): Promise<LoadedPhoto> {
+export async function decodePreview(file: File, signal: AbortSignal, mode: 'exif' | 'orientation-only' = 'exif'): Promise<LoadedPhoto> {
   const started = performance.now()
   await validateImage(file)
   signal.throwIfAborted()
-  const metadata = await readExif(file)
+  const metadata = mode === 'orientation-only' ? await readOrientation(file) : await readExif(file)
   signal.throwIfAborted()
   const url = URL.createObjectURL(file)
   let image: HTMLImageElement | undefined
@@ -156,8 +156,8 @@ export async function decodePreview(file: File, signal: AbortSignal): Promise<Lo
     transferred = true
     return {
       file, bitmap: owned, original, preview,
-      orientation: normalizeOrientation(metadata.exif.Orientation),
-      metadata: formatExif(metadata.exif), warning: metadata.warning,
+      orientation: 'exif' in metadata ? normalizeOrientation(metadata.exif.Orientation) : metadata.orientation,
+      metadata: 'exif' in metadata ? formatExif(metadata.exif) : {}, warning: metadata.warning,
       decodeMs: performance.now() - started, decodePath,
       release: () => { if (!released) { released = true; releaseBitmap(owned) } },
     }

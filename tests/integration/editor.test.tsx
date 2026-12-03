@@ -300,6 +300,8 @@ describe('real editor wiring and scheduled previews', () => {
     expect(renderPreview).toHaveBeenCalledTimes(1)
     await frame()
     expect(decodePreview).toHaveBeenCalledOnce()
+    expect(decodePreview).toHaveBeenCalledExactlyOnceWith(first.file, expect.any(AbortSignal))
+    expect(vi.mocked(decodePreview).mock.calls[0]).toHaveLength(2)
     expect(extractPhotoPalette).toHaveBeenCalledExactlyOnceWith(first, 5, expect.any(AbortSignal))
     expect(renderPreview).toHaveBeenCalledTimes(2)
     expect(vi.mocked(renderPreview).mock.calls[1]![0]).toBe(first)

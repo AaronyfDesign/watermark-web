@@ -72,6 +72,7 @@ export function ExportPanel({ photo, style, content, palette, ready, loading }: 
   if (!photo) return null
   const dimensions = exportDimensions(photo.original, options.scale)
   const layout = style.computeLayout(dimensions.width, dimensions.height)
+  const hasBorder = layout.canvas.width > layout.photo.width || layout.canvas.height > layout.photo.height
   return <section className="summary-content export-settings" aria-label="导出设置" aria-busy={busy}>
     <h2>导出设置</h2>
     <label className="editor-field"><span>尺寸比例</span>
@@ -92,7 +93,7 @@ export function ExportPanel({ photo, style, content, palette, ready, loading }: 
     </label>
     <dl className="photo-info export-dimensions">
       <div><dt>照片区域</dt><dd>{dimensions.width} × {dimensions.height} px</dd></div>
-      <div><dt>含白框最终尺寸</dt><dd>{layout.canvas.width} × {layout.canvas.height} px</dd></div>
+      <div><dt>{hasBorder ? '含白框最终尺寸' : '最终尺寸'}</dt><dd>{layout.canvas.width} × {layout.canvas.height} px</dd></div>
     </dl>
     <button type="button" className="button button-primary export-button" disabled={busy || loading || !ready} onClick={() => { void startExport() }}>
       {busy ? '导出中…' : error ? '重试导出' : '导出并下载'}

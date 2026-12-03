@@ -11,6 +11,7 @@ const RAF_BUDGET_MS = 32
 export function PhotoPreview({ photo, style, content, revision, palette }: {
   photo: LoadedPhoto; style: WatermarkStyleDefinition; content: StyleContent; revision: number; palette: readonly string[]
 }) {
+  const hasPalette = style.fields.some((field) => field.type === 'select' && field.key === 'paletteCount')
   const canvas = useRef<HTMLCanvasElement>(null)
   const [preview, setPreview] = useState<(PreviewTimings & {
     revision: number; ms: number; rafMs: number | null; scheduleMs: number
@@ -58,7 +59,7 @@ export function PhotoPreview({ photo, style, content, revision, palette }: {
         data-scheduled-by={preview?.scheduledBy} data-raf-budget-ms={RAF_BUDGET_MS}
         data-draw-ms={preview?.drawMs.toFixed(1)}
         data-commit-ms={preview?.commitMs.toFixed(1)} data-font-ms={preview?.fontMs.toFixed(1)}
-        data-palette-colors={preview?.colors} data-render-sequence={preview?.sequence} />
+        data-palette-colors={hasPalette ? preview?.colors : undefined} data-render-sequence={preview?.sequence} />
       {!preview && !error && <p role="status">正在绘制小图预览…</p>}
     </figure>
   )

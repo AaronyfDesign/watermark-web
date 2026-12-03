@@ -115,7 +115,7 @@ export async function renderExport(request: ExportRequest, signal: AbortSignal, 
   let canvas: ExportCanvas | undefined
   try {
     signal.throwIfAborted()
-    const fonts = previewFonts()
+    const fonts = style.fonts?.() ?? previewFonts()
     await waitForFonts(fonts.ready, signal)
     signal.throwIfAborted()
     progress('decoding')

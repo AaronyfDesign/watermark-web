@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#b5c7c0"/><stop offset="1" stop-color="#e1cfa7"/></linearGradient>
+    <linearGradient id="land" x2="0.4" y2="1"><stop stop-color="#4c685a"/><stop offset="1" stop-color="#1e372d"/></linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1200v800H0z"/>
+  <circle cx="940" cy="150" r="61" fill="#f5e3ba"/>
+  <path fill="#7a8d80" d="M0 378 190 214 340 330 534 133 776 340 952 240 1200 382V800H0z"/>
+  <path fill="#5b786b" d="m0 460 165-120 235 94 255-179 237 139 308-76v482H0z"/>
+  <path fill="url(#land)" d="M0 536Q205 366 424 487T827 475 1200 421V800H0z"/>
+  <path d="M488 800q224-112 247-204t212-75q-206 44-180 99T642 800" fill="#a6a37b"/>
+  <g font-family="Helvetica Neue, PingFang SC, Arial, sans-serif">
+    <path fill="#FFE000" d="M191 358h178v84H191z"/>
+    <path fill="none" stroke="#FFE000" stroke-width="3" d="M370.5 359.5h638v81h-638z"/>
+    <text x="216" y="421" font-size="57.66" font-weight="800" fill="#000">I AM</text>
+    <text x="395" y="421" font-size="55.44" letter-spacing="2.5" fill="#fff">STILL BLOOMING</text>
+  </g>
+</svg>

@@ -12,6 +12,7 @@ export type FieldDefinition = BaseFieldDefinition &
         readonly type: 'text'
         readonly placeholder?: string
         readonly maxLength: number
+        readonly normalize?: (value: string) => string
       }
     | {
         readonly type: 'select'
@@ -20,6 +21,14 @@ export type FieldDefinition = BaseFieldDefinition &
           readonly value: ContentValue
         }[]
       }
+    | {
+        readonly type: 'range'
+        readonly min: number
+        readonly max: number
+        readonly step: number
+        readonly unit?: string
+      }
+    | { readonly type: 'toggle' }
   )
 
 export interface Rectangle {
@@ -82,6 +91,8 @@ export interface WatermarkStyleDefinition {
   readonly defaultContent: StyleContent
   readonly fields: readonly FieldDefinition[]
   readonly renderingStatus: 'planned' | 'available'
+  readonly metadataMode?: 'exif' | 'orientation-only'
+  readonly fonts?: () => FontResources
   readonly computeLayout: (photoWidth: number, photoHeight: number) => WatermarkLayout
   readonly render: WatermarkRenderer
 }

@@ -443,6 +443,241 @@ export async function verifyExport(source, downloaded, { scale = 100, format = '
   }
 }
 
+// I AM retains PNG alpha. Compare premultiplied RGB (the observable contribution),
+// plus alpha independently; hidden RGB at alpha=0 has no defined visual meaning.
+// JPEG composites that same RGBA result over black, not Poetry's #FCFCFA paper.
+// sharp output info.premultiplied describes its resize pipeline, not the returned
+// straight-alpha bytes. Never pass that flag back as raw-input premultiplication.
+const iamRaw = ({ width, height, channels }) => ({ width, height, channels })
+function iamMean(image, area, { backingAlpha = 0, opaque = false } = {}) {
+  const sums = [0, 0, 0, 0]
+  assert.ok(area.x >= 0 && area.y >= 0 && area.width > 0 && area.height > 0
+    && area.x + area.width <= image.info.width && area.y + area.height <= image.info.height)
+  for (let y = area.y; y < area.y + area.height; y++) for (let x = area.x; x < area.x + area.width; x++) {
+    const offset = (y * image.info.width + x) * 4, alpha = image.data[offset + 3] / 255
+    for (let channel = 0; channel < 3; channel++) sums[channel] += image.data[offset + channel] * alpha * (1 - backingAlpha)
+    sums[3] += opaque ? 255 : 255 * (backingAlpha + alpha * (1 - backingAlpha))
+  }
+  return sums.map((value) => value / (area.width * area.height))
+}
+function iamSample(name, reference, actual, area) {
+  return { ...sample(name, reference.slice(0, 3), actual.slice(0, 3), area),
+    referenceAlpha: reference[3], actualAlpha: actual[3], alphaError: Math.abs(reference[3] - actual[3]) }
+}
+function assertIAmSamples(regions, limits, label) {
+  const result = assertSamples(regions, limits, label)
+  const alphaMaxError = Math.max(...regions.map((region) => region.alphaError))
+  assert.ok(alphaMaxError <= 1.5, `${label}: alpha error ${alphaMaxError} > 1.5`)
+  return { ...result, alphaMaxError }
+}
+
+async function verifyIAmOutline(reference, output, geometry, format, quality) {
+  const { left, right, strokeWidth: border, backingAlpha } = geometry
+  if (!right) return null
+  // Reconstruct ONLY the band boundary from source pixels and observed rectangles,
+  // independently of app renderer/layout/text. Pixel-area coverage models fractional
+  // Canvas edges. MCU-aligned crops retain JPEG chroma phase; 32px padding isolates
+  // the measured strips from crop edges. A no-outline model is a mandatory negative.
+  const strips = [
+    { name: 'top', x: right.x + right.width * 0.25, y: right.y - 2, width: right.width * 0.5, height: border + 4 },
+    { name: 'bottom', x: right.x + right.width * 0.25, y: right.y + right.height - border - 2, width: right.width * 0.5, height: border + 4 },
+    { name: 'left', x: right.x - 2, y: right.y + right.height * 0.25, width: border + 4, height: right.height * 0.5 },
+    { name: 'right', x: right.x + right.width - border - 2, y: right.y + right.height * 0.25, width: border + 4, height: right.height * 0.5 },
+  ].map((area) => ({ name: area.name, x: Math.floor(area.x), y: Math.floor(area.y),
+    width: Math.ceil(area.x + area.width) - Math.floor(area.x), height: Math.ceil(area.y + area.height) - Math.floor(area.y) }))
+  const inner = { x: right.x + border, y: right.y + border, width: right.width - 2 * border, height: right.height - 2 * border }
+  const coverage = (rect, x, y) => Math.max(0, Math.min(x + 1, rect.x + rect.width) - Math.max(x, rect.x))
+    * Math.max(0, Math.min(y + 1, rect.y + rect.height) - Math.max(y, rect.y))
+  const over = (data, offset, color, alpha) => {
+    const previous = data[offset + 3] / 255, next = alpha + previous * (1 - alpha)
+    for (let channel = 0; channel < 3; channel++) data[offset + channel] = next ? Math.round((color[channel] * alpha + data[offset + channel] * previous * (1 - alpha)) / next) : 0
+    data[offset + 3] = Math.round(next * 255)
+  }
+  // Reuse the existing per-format/quality budgets against an encoded reference;
+  // do not expand a raw-yellow tolerance until compressed pixels happen to pass.
+  const limits = pixelLimits(format, quality)
+  const regions = [], controls = []
+  for (const strip of strips) {
+    const crop = { left: Math.max(0, Math.floor((strip.x - 32) / 16) * 16), top: Math.max(0, Math.floor((strip.y - 32) / 16) * 16) }
+    crop.width = Math.min(reference.info.width, Math.ceil((strip.x + strip.width + 32) / 16) * 16) - crop.left
+    crop.height = Math.min(reference.info.height, Math.ceil((strip.y + strip.height + 32) / 16) * 16) - crop.top
+    const raw = await sharp(reference.data, { raw: iamRaw(reference.info) }).extract(crop).raw().toBuffer({ resolveWithObject: true })
+    const model = async (drawOutline) => {
+      const data = Buffer.from(raw.data)
+      for (let y = 0; y < crop.height; y++) for (let x = 0; x < crop.width; x++) {
+        const gx = x + crop.left, gy = y + crop.top, offset = (y * crop.width + x) * 4
+        over(data, offset, [255, 224, 0], coverage(left, gx, gy))
+        if (drawOutline) over(data, offset, [255, 224, 0], Math.max(0, coverage(right, gx, gy) - coverage(inner, gx, gy)))
+        if (backingAlpha) over(data, offset, [0, 0, 0], coverage(inner, gx, gy) * backingAlpha)
+      }
+      if (format === 'png') return { data, info: raw.info }
+      const bytes = await sharp(data, { raw: iamRaw(raw.info) }).flatten({ background: '#000000' })
+        .jpeg({ quality, chromaSubsampling: output.metadata.chromaSubsampling ?? '4:2:0' }).toBuffer()
+      return decode(bytes)
+    }
+    const positive = await model(true), negative = await model(false)
+    const local = { ...strip, x: strip.x - crop.left, y: strip.y - crop.top }
+    const actual = iamMean(output, strip), expected = iamMean(positive, local), absent = iamMean(negative, local)
+    regions.push(iamSample(strip.name, expected, actual, strip))
+    // Also check the normal-axis profile: moving a line within the strip must not
+    // pass merely because its integrated yellow energy stays the same.
+    const horizontal = strip.name === 'top' || strip.name === 'bottom'
+    const profile = []
+    for (let offset = 0; offset < (horizontal ? strip.height : strip.width); offset++) {
+      const area = horizontal ? { ...strip, y: strip.y + offset, height: 1 } : { ...strip, x: strip.x + offset, width: 1 }
+      const localArea = { ...area, x: area.x - crop.left, y: area.y - crop.top }
+      profile.push({ expected: iamMean(positive, localArea), actual: iamMean(output, area), absent: iamMean(negative, localArea) })
+    }
+    const distance = (a, b) => a.slice(0, 3).reduce((sum, value, i) => sum + Math.abs(value - b[i]), 0) / 3
+    const profileDistance = (key) => profile.reduce((sum, row) => sum + distance(row.expected, row[key]), 0) / profile.length
+    const contrast = profileDistance('absent'), modelError = profileDistance('actual')
+    const absentError = profile.reduce((sum, row) => sum + distance(row.absent, row.actual), 0) / profile.length
+    const control = { side: strip.name, crop, expected, actual, absent, contrast, modelError, absentError, profile }
+    // Each edge must carry a visible boundary signal AND favor the yellow-border
+    // model. Removing/shifting/recoloring the line cannot pass via JPEG tolerance.
+    assert.ok(contrast >= 5 && modelError < contrast * 0.4 && absentError > contrast * 0.6,
+      `I AM outline missing/misplaced or inconsistent with encoded yellow reference: ${JSON.stringify(control)}`)
+    assert.ok(modelError <= limits.regionMean, `I AM outline boundary profile mismatch: ${JSON.stringify(control)}`)
+    controls.push(control)
+  }
+  return { ...assertIAmSamples(regions, limits, 'I AM encoded outline reference'), controls,
+    reference: 'source RGBA + independent area-coverage rectangles; same requested JPEG quality/subsampling; no-outline negative control' }
+}
+
+/**
+ * Independent I AM oracle. Geometry comes from the test-only Canvas trace, never
+ * application imports. The caller also asserts text/position/font/scale against
+ * the controls. Do not reuse or relax Poetry's framed verifyExport above.
+ */
+export async function verifyIAmExport(source, downloaded, {
+  scale = 100, format = 'jpeg', quality = 92, geometry,
+} = {}) {
+  assert.ok([100, 75, 50, 25].includes(scale))
+  assert.ok(Number.isInteger(quality) && quality >= 10 && quality <= 100)
+  const expectedFormat = normalizedFormat(format)
+  const sourceBytes = await inputBytes(source)
+  const original = await decode(sourceBytes, { orient: true })
+  const orientedSize = sizeOf(original.info)
+  if (original.metadata.autoOrient) assert.deepEqual(orientedSize, original.metadata.autoOrient)
+  for (const key of ['width', 'height']) {
+    if (source?.[key] !== undefined) assert.equal(source[key], orientedSize[key])
+  }
+  const canvas = { width: Math.max(1, Math.round(orientedSize.width * scale / 100)),
+    height: Math.max(1, Math.round(orientedSize.height * scale / 100)) }
+  const bytes = await inputBytes(downloaded)
+  assertContainer(bytes, expectedFormat)
+  const output = await decode(bytes)
+  assert.equal(output.metadata.format, expectedFormat)
+  assert.deepEqual(sizeOf(output.info), canvas, 'I AM must have no frame or crop: canvas equals the oriented photo')
+  assert.equal(output.metadata.orientation, undefined)
+  for (const key of ['exif', 'xmp', 'iptc']) assert.ok(!output.metadata[key]?.length, `I AM export retained ${key}`)
+  if (expectedFormat === 'jpeg' || !original.metadata.hasAlpha) assertOpaque(output, 'I AM opaque export')
+  assert.ok(geometry?.left && Array.isArray(geometry.text), 'Observed I AM geometry is mandatory')
+  assert.deepEqual(geometry.canvas, [canvas.width, canvas.height])
+  const { left, right, strokeWidth, backingAlpha, text } = geometry
+  const union = { x: left.x, y: left.y, width: left.width + (right?.width ?? 0), height: left.height }
+  assert.ok(union.width <= canvas.width * 0.86 + 1, 'I AM exceeds 86% photo width')
+  assert.ok(Math.abs(union.x + union.width / 2 - canvas.width / 2) <= 1)
+  assert.ok(union.x >= 0 && union.y >= 0 && union.x + union.width <= canvas.width && union.y + union.height <= canvas.height)
+  if (right) {
+    assert.ok(Math.abs(left.x + left.width - right.x) <= 1)
+    assert.ok(Math.abs(left.y - right.y) <= 1 && Math.abs(left.height - right.height) <= 1)
+    assert.ok(strokeWidth >= 2 - 1e-8 && backingAlpha >= 0 && backingAlpha < 1)
+  } else assert.equal(text.length, 1, 'Empty statement must not draw a right block')
+  let reference = original
+  if (canvas.width !== orientedSize.width || canvas.height !== orientedSize.height) {
+    reference = await sharp(original.data, { raw: iamRaw(original.info) })
+      .resize(canvas.width, canvas.height, { fit: 'fill', kernel: sharp.kernel.lanczos3 })
+      .raw().toBuffer({ resolveWithObject: true })
+  }
+  const overlaps = (a, b, padding = 0) => a.x < b.x + b.width + padding && a.x + a.width > b.x - padding
+    && a.y < b.y + b.height + padding && a.y + a.height > b.y - padding
+  const edge = Math.max(1, Math.min(64, Math.round(Math.min(canvas.width, canvas.height) * 0.04)))
+  const regions = []
+  const photoSample = (name, area) => iamSample(name, iamMean(reference, area, { opaque: expectedFormat === 'jpeg' }), iamMean(output, area), area)
+  for (const v of GRID) for (const u of GRID) {
+    const area = rectangle(canvas.width, canvas.height, u, v, edge)
+    if (!overlaps(area, union, 16)) regions.push(photoSample(`photo-${u}-${v}`, area))
+  }
+  assert.ok(regions.length >= 15, 'Do not mask most of the photo to pass watermark checks')
+  // Exact outer edges catch a border even when overall dimensions happen to match.
+  for (const v of [0, 0.5, 1]) for (const u of [0, 1]) {
+    const patch = rectangle(canvas.width, canvas.height, u, v, edge)
+    const area = { ...patch, x: u === 0 ? 0 : canvas.width - 4, width: 4 }
+    regions.push(photoSample(`edge-${u}-${v}`, area))
+  }
+  for (const v of [0, 1]) {
+    const patch = rectangle(canvas.width, canvas.height, 0.5, v, edge)
+    const area = { ...patch, y: v === 0 ? 0 : canvas.height - 4, height: 4 }
+    regions.push(photoSample(`edge-center-${v}`, area))
+  }
+  const pixels = assertIAmSamples(regions, pixelLimits(expectedFormat, quality), 'I AM full-bleed RGBA photo/direction')
+  const alpha = { sourceHasAlpha: original.metadata.hasAlpha, mode: expectedFormat === 'png' ? 'preserve' : 'black-composite',
+    transparent: regions.filter((region) => region.referenceAlpha < 1).length,
+    translucent: regions.filter((region) => region.referenceAlpha > 1 && region.referenceAlpha < 254).length,
+    opaque: regions.filter((region) => region.referenceAlpha >= 254).length }
+  if (source?.category === 'alpha' && expectedFormat === 'png') {
+    assert.ok(alpha.transparent > 0 && alpha.translucent > 0 && alpha.opaque > 0, 'Exercise alpha=0, partial alpha and alpha=255 in actual PNG pixels')
+  }
+  const interior = []
+  if (right) {
+    const inset = Math.ceil(strokeWidth + 2)
+    const height = Math.max(1, Math.min(32, Math.floor((right.height - inset * 2) / 8)))
+    const width = Math.max(1, Math.min(64, Math.floor((right.width - inset * 2) / 8)))
+    for (const v of [0, 0.15, 0.5, 0.85, 1]) for (const u of [0, 0.05, 0.25, 0.5, 0.75, 0.95, 1]) {
+      const area = { x: Math.round(right.x + inset + u * (right.width - inset * 2 - width)),
+        y: Math.round(right.y + inset + v * (right.height - inset * 2 - height)), width, height }
+      if (text.some((line) => overlaps(area, line.bounds, expectedFormat === 'png' ? 1 : 3))) continue
+      interior.push(iamSample(`right-interior-${u}-${v}`, iamMean(reference, area, { backingAlpha, opaque: expectedFormat === 'jpeg' }), iamMean(output, area), area))
+    }
+    assert.ok(interior.length >= 2, 'Need unobstructed right-block interior pixels')
+  }
+  const transparentOrBacking = interior.length
+    ? assertIAmSamples(interior, pixelLimits(expectedFormat, quality), 'I AM right interior RGBA transparency/backing') : null
+  const countColor = (area, color, tolerance) => {
+    let matched = 0, total = 0
+    // Include pixels whose centers lie inside the region, including a 2px outline.
+    for (let y = Math.max(0, Math.ceil(area.y - 0.5)); y < Math.min(canvas.height, Math.ceil(area.y + area.height - 0.5)); y++) {
+      for (let x = Math.max(0, Math.ceil(area.x - 0.5)); x < Math.min(canvas.width, Math.ceil(area.x + area.width - 0.5)); x++) {
+        const offset = (y * canvas.width + x) * output.info.channels
+        if (output.data[offset + 3] >= 254 && color.every((value, channel) => Math.abs(output.data[offset + channel] - value) <= tolerance)) matched++
+        total++
+      }
+    }
+    return { matched, total, fraction: total ? matched / total : 0 }
+  }
+  const tolerance = expectedFormat === 'png' ? 5 : quality >= 85 ? 35 : 75
+  const yellow = countColor(left, [255, 224, 0], tolerance)
+  assert.ok(yellow.fraction >= 0.45, 'I AM left block must be a solid yellow fill')
+  const ink = text.map((line, index) => countColor(line.bounds, index === 0 ? [0, 0, 0] : [255, 255, 255], tolerance))
+  assert.ok(ink.every((value) => value.matched > 0 && value.fraction >= 0.025), 'Missing black prefix or white statement pixels')
+  const outline = await verifyIAmOutline(reference, output, geometry, expectedFormat, quality)
+  return { size: bytes.length, hash: hash(bytes), hashAlgorithm: 'sha256', format: expectedFormat, scale, qualityRequested: quality,
+    source: { size: sourceBytes.length, hash: hash(sourceBytes), metadata: metadataSummary(original.metadata) },
+    orientedSize, canvas, photo: { x: 0, y: 0, ...canvas }, metadata: metadataSummary(output.metadata),
+    pixels, alpha, transparentOrBacking, watermark: { geometry, yellow, ink, outline } }
+}
+
+/** I AM-only adapter. Preserve Poetry's oracle/thresholds; compare RGB over black
+ * and PNG alpha separately so transparency loss cannot hide in RGB averaging. */
+export async function compareIAmPreviewToExport(preview, downloaded) {
+  const firstBytes = await inputBytes(preview), secondBytes = await inputBytes(downloaded)
+  const first = await decode(firstBytes), second = await decode(secondBytes)
+  assert.ok(['jpeg', 'png'].includes(second.metadata.format))
+  if (second.metadata.format === 'jpeg') assertOpaque(second, 'I AM JPEG')
+  const black = (image) => sharp(image.data, { raw: iamRaw(image.info) }).flatten({ background: '#000000' }).png().toBuffer()
+  const color = await comparePreviewToExport(await black(first), await black(second))
+  let alpha = null
+  if (second.metadata.format === 'png') {
+    const channel = (image) => sharp(image.data, { raw: iamRaw(image.info) }).extractChannel(3).toColourspace('srgb').png().toBuffer()
+    alpha = await comparePreviewToExport(await channel(first), await channel(second), {
+      maxMeanError: 2, maxTileMeanError: 4, pixelThreshold: 8, maxBadPixelFraction: 0.02,
+    })
+  }
+  return { preview: { hash: hash(firstBytes), ...sizeOf(first.info) }, exported: { hash: hash(secondBytes), ...sizeOf(second.info) },
+    mode: second.metadata.format === 'png' ? 'premultiplied-rgb-and-alpha' : 'jpeg-over-black', color, alpha }
+}
+
 /**
  * Optional whole-canvas comparison: pass a canvas-only preview capture, not a
  * screenshot containing editor chrome. Fully decode both, resize to the same
