@@ -18,16 +18,17 @@ vi.mock('../../src/lib/image/export', async (importOriginal) => ({
 }))
 vi.mock('../../src/lib/palette/use-palette', () => ({ usePhotoPalette: vi.fn(() => { throw new Error('No palette hook may mount') }) }))
 
-// An independent four-field definition proves the shared editor does not branch on a style ID.
+// An independent five-field definition proves the shared editor does not branch on a style ID.
 const normalize = (value: string) => value.replace(/[a-z]/gu, (letter) => letter.toUpperCase()).replace(/\s+/gu, ' ').trim().slice(0, 120)
 const style: WatermarkStyleDefinition = {
   ...testStyle, id: 'independent-slogan', renderingStatus: 'available', metadataMode: 'orientation-only',
-  defaultContent: { statement: 'STILL BLOOMING', position: 'center', watermarkScale: 100, backing: false },
+  defaultContent: { statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50 },
   fields: [
-    { key: 'statement', type: 'text', label: '宣言', maxLength: 120, normalize },
+    { key: 'statement', type: 'text', label: '宣言', maxLength: 120, normalize, preserveOnPhotoChange: true },
     { key: 'position', type: 'select', label: '位置', options: ['upper', 'center', 'lower'].map((value) => ({ label: value, value })) },
     { key: 'watermarkScale', type: 'range', label: '水印大小', min: 50, max: 150, step: 1, unit: '%' },
     { key: 'backing', type: 'toggle', label: '深色底衬' },
+    { key: 'backingOpacity', type: 'range', label: '底衬不透明度', min: 0, max: 100, step: 1, unit: '%', enabledBy: 'backing' },
   ],
 }
 let image: LoadedPhoto
@@ -93,6 +94,7 @@ describe('P08 shared editor input and capability wiring', () => {
     const view = render(<MemoryRouter><EditorPage style={style} /></MemoryRouter>)
     await upload()
     const input = statement()
+    fireEvent.input(input, { target: { value: 'still blooming' } })
     await user.click(input)
     input.setSelectionRange(6, 6)
     await user.keyboard('new ')
@@ -199,10 +201,11 @@ describe('P08 shared editor input and capability wiring', () => {
   })
 
   it.each([
-    { previous: 'STILL BLOOMING', blurBeforeLoad: false },
+    { previous: 'SLOGAN', blurBeforeLoad: false },
     { previous: 'OLD COMMITTED', blurBeforeLoad: false },
     { previous: 'STILL BLOOMING', blurBeforeLoad: true },
-  ])('discards the old photo composition after loading (previous=$previous, blurred=$blurBeforeLoad)', async ({ previous, blurBeforeLoad }) => {
+    { previous: '', blurBeforeLoad: true },
+  ])('discards the old photo composition but preserves session text after loading (previous=$previous, blurred=$blurBeforeLoad)', async ({ previous, blurBeforeLoad }) => {
     const user = userEvent.setup()
     render(<MemoryRouter><EditorPage style={style} /></MemoryRouter>, { reactStrictMode: true })
     await upload()
@@ -217,7 +220,7 @@ describe('P08 shared editor input and capability wiring', () => {
     expect(input).toHaveValue('old ni  ')
 
     // A fresh decode may have the same File, name and timings. Only the accepted
-    // photo identity changes; the reducer value may already equal the default.
+    // photo identity changes; preserved session text may already equal the default.
     const replacement = { ...image, bitmap: {} as ImageBitmap, release: vi.fn() }
     let finish!: (photo: LoadedPhoto) => void
     vi.mocked(decodePreview).mockReturnValueOnce(new Promise<LoadedPhoto>((resolve) => { finish = resolve }))
@@ -229,7 +232,8 @@ describe('P08 shared editor input and capability wiring', () => {
 
     await act(async () => finish(replacement))
     const nextInput = statement()
-    expect(nextInput).toHaveValue('STILL BLOOMING')
+    expect(nextInput).not.toBe(input)
+    expect(nextInput).toHaveValue(previous)
     expect(nextInput).toHaveAttribute('maxlength', '120')
     expect(nextInput).not.toHaveFocus()
     if (blurBeforeLoad) expect(document.activeElement).toBe(focused)
@@ -238,11 +242,12 @@ describe('P08 shared editor input and capability wiring', () => {
     fireEvent.blur(input)
     await waitFor(() => {
       expect(latest()[0]).toBe(replacement)
-      expect(latest()[2].statement).toBe('STILL BLOOMING')
+      expect(latest()[2].statement).toBe(previous)
     })
     await user.click(screen.getByRole('button', { name: '导出并下载' }))
-    expect(vi.mocked(renderExport).mock.calls.at(-1)![0].content.statement).toBe('STILL BLOOMING')
+    expect(vi.mocked(renderExport).mock.calls.at(-1)![0].content.statement).toBe(previous)
 
+    fireEvent.input(nextInput, { target: { value: 'still blooming' } })
     await user.click(nextInput)
     nextInput.setSelectionRange(6, 6)
     await user.keyboard('new ')
@@ -320,6 +325,7 @@ describe('P08 shared editor input and capability wiring', () => {
     await upload()
     const input = statement()
     await user.click(input)
+    fireEvent.input(input, { target: { value: 'still blooming' } })
     const restore = vi.spyOn(HTMLInputElement.prototype, 'setSelectionRange')
     const replacement = { ...image, bitmap: {} as ImageBitmap, release: vi.fn() }
     vi.mocked(decodePreview).mockResolvedValueOnce(replacement)
@@ -327,7 +333,7 @@ describe('P08 shared editor input and capability wiring', () => {
     await act(async () => {
       fireEvent.change(screen.getByLabelText('选择本地照片'), { target: { files: [replacement.file] } })
       await Promise.resolve()
-      // Normalizes to the unchanged default and queues a local selection update
+      // Normalizes to the unchanged session text and queues a local selection update
       // on the old field before React commits the newly loaded photo.
       fireEvent.input(input, { target: { value: 'still  blooming', selectionStart: 7, selectionEnd: 15, selectionDirection: 'backward' } })
     })
@@ -343,6 +349,108 @@ describe('P08 shared editor input and capability wiring', () => {
       expect(latest()[0]).toBe(replacement)
       expect(latest()[2].statement).toBe('I STILL BLOOMING')
     })
+    noPalette()
+  })
+
+  it('uses a declared initializer only for new style sessions and keeps ordinary text photo-specific', async () => {
+    const user = userEvent.setup()
+    const random = vi.fn(() => 0)
+    const defaults = { ...style.defaultContent, title: 'PHOTO TITLE' }
+    const createInitialContent = vi.fn(() => ({ ...defaults, statement: random() < 0.5 ? 'SESSION FIRST' : 'SESSION SECOND', title: 'INITIAL TITLE' }))
+    const definition: WatermarkStyleDefinition = { ...style, defaultContent: defaults, createInitialContent,
+      fields: [...style.fields, { key: 'title', label: '标题', type: 'text', maxLength: 120 }] }
+    const view = render(<MemoryRouter><EditorPage style={definition} /></MemoryRouter>)
+    expect(createInitialContent).toHaveBeenCalledOnce()
+    expect(random).toHaveBeenCalledOnce()
+    await upload()
+    expect(statement()).toHaveValue('SESSION FIRST')
+    expect(screen.getByRole('textbox', { name: '标题' })).toHaveValue('PHOTO TITLE')
+    await user.clear(statement())
+    await user.type(statement(), 'my own words')
+    await user.clear(screen.getByRole('textbox', { name: '标题' }))
+    await user.type(screen.getByRole('textbox', { name: '标题' }), 'User title')
+    const replacement = { ...image, file: new File(['new'], 'second.jpg', { type: 'image/jpeg' }), release: vi.fn() }
+    vi.mocked(decodePreview).mockResolvedValueOnce(replacement)
+    await act(async () => { fireEvent.change(screen.getByLabelText('选择本地照片'), { target: { files: [replacement.file] } }) })
+    await waitFor(() => expect(latest()[0]).toBe(replacement))
+    expect(statement()).toHaveValue('MY OWN WORDS')
+    expect(screen.getByRole('textbox', { name: '标题' })).toHaveValue('PHOTO TITLE')
+    expect(image.release).toHaveBeenCalledOnce()
+    view.rerender(<MemoryRouter><EditorPage style={{ ...definition, fields: [...definition.fields] }} /></MemoryRouter>)
+    fireEvent.dragOver(screen.getByRole('region', { name: '照片上传区域' }))
+    fireEvent.dragLeave(screen.getByRole('region', { name: '照片上传区域' }))
+    await user.click(screen.getByRole('button', { name: '导出并下载' }))
+    expect(vi.mocked(renderExport).mock.calls.at(-1)![0].content.statement).toBe('MY OWN WORDS')
+    expect(createInitialContent).toHaveBeenCalledOnce()
+    expect(random).toHaveBeenCalledOnce()
+    random.mockReturnValue(0.99)
+    view.rerender(<MemoryRouter><EditorPage style={{ ...definition, id: 'another-session' }} /></MemoryRouter>)
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(replacement.release).toHaveBeenCalledOnce()
+    expect(createInitialContent).toHaveBeenCalledTimes(2)
+    expect(random).toHaveBeenCalledTimes(2)
+    const next = { ...image, file: new File(['next'], 'next.jpg', { type: 'image/jpeg' }), release: vi.fn() }
+    vi.mocked(decodePreview).mockResolvedValueOnce(next)
+    await act(async () => { fireEvent.change(screen.getByLabelText('选择本地照片'), { target: { files: [next.file] } }) })
+    await waitFor(() => expect(latest()[0]).toBe(next))
+    expect(statement()).toHaveValue('SESSION SECOND')
+    expect(random).toHaveBeenCalledTimes(2)
+    noPalette()
+  })
+
+  it('uses preservation by declaration, not by statement key, and supports static-only definitions', async () => {
+    const user = userEvent.setup()
+    const definition: WatermarkStyleDefinition = { ...style,
+      defaultContent: { ...style.defaultContent, caption: 'CAPTION' },
+      fields: [...style.fields.map((field) => field.type === 'text' ? { ...field, preserveOnPhotoChange: false } : field),
+        { key: 'caption', label: 'Caption', type: 'text', maxLength: 120, preserveOnPhotoChange: true }],
+    }
+    render(<MemoryRouter><EditorPage style={definition} /></MemoryRouter>)
+    await upload()
+    expect(statement()).toHaveValue('SLOGAN')
+    await user.clear(statement())
+    await user.type(statement(), 'photo words')
+    const caption = screen.getByRole('textbox', { name: 'Caption' })
+    await user.clear(caption)
+    await user.type(caption, '  Keep café 中文  ')
+    const replacement = { ...image, bitmap: {} as ImageBitmap, release: vi.fn() }
+    vi.mocked(decodePreview).mockResolvedValueOnce(replacement)
+    await act(async () => { fireEvent.change(screen.getByLabelText('选择本地照片'), { target: { files: [replacement.file] } }) })
+    await waitFor(() => expect(latest()[0]).toBe(replacement))
+    expect(statement()).toHaveValue('SLOGAN')
+    expect(screen.getByRole('textbox', { name: 'Caption' })).toHaveValue('  Keep café 中文  ')
+    expect(latest()[2]).toEqual({ ...definition.defaultContent, caption: '  Keep café 中文  ' })
+    expect(image.release).toHaveBeenCalledOnce()
+    noPalette()
+  })
+
+  it.each([0, 50, 100])('wires declared range dependency and opacity %s through the independent style preview and export', async (backingOpacity) => {
+    const user = userEvent.setup()
+    render(<MemoryRouter><EditorPage style={style} /></MemoryRouter>)
+    await upload()
+    const opacity = screen.getByRole('slider', { name: '底衬不透明度' })
+    const toggle = screen.getByRole('switch', { name: '深色底衬' })
+    expect(opacity).toBeDisabled()
+    expect(opacity).toHaveValue('50')
+    expect(opacity).toHaveAttribute('min', '0')
+    expect(opacity).toHaveAttribute('max', '100')
+    expect(opacity).toHaveAttribute('step', '1')
+    expect(screen.getByRole('slider', { name: '水印大小' })).toBeEnabled()
+    await user.click(toggle)
+    expect(opacity).toBeEnabled()
+    fireEvent.change(opacity, { target: { value: String(backingOpacity) } })
+    await waitFor(() => expect(latest()[2]).toEqual({ ...style.defaultContent, backing: true, backingOpacity }))
+    expect(typeof latest()[2].backingOpacity).toBe('number')
+    await user.click(screen.getByRole('button', { name: '导出并下载' }))
+    expect(vi.mocked(renderExport).mock.calls.at(-1)![0].content).toBe(latest()[2])
+    await user.click(toggle)
+    expect(opacity).toBeDisabled()
+    expect(opacity).toHaveValue(String(backingOpacity))
+    await waitFor(() => expect(latest()[2]).toEqual({ ...style.defaultContent, backing: false, backingOpacity }))
+    await user.click(toggle)
+    expect(opacity).toBeEnabled()
+    expect(opacity).toHaveValue(String(backingOpacity))
+    expect(decodePreview).toHaveBeenCalledOnce()
     noPalette()
   })
 

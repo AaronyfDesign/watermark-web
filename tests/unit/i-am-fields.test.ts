@@ -5,12 +5,13 @@ import { editorReducer, initialEditorState } from '../../src/state/editor'
 import type { EditorState } from '../../src/state/editor'
 import type { ContentValue, FieldDefinition } from '../../src/styles/types'
 
-const defaults = Object.freeze({ statement: 'STILL BLOOMING', position: 'center', watermarkScale: 100, backing: false })
+const defaults = Object.freeze({ statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50 })
 const fields: readonly FieldDefinition[] = [
-  { key: 'statement', label: '宣言', type: 'text', maxLength: 120, normalize: (value) => value.replace(/[a-z]/gu, (letter) => letter.toUpperCase()).replace(/\s+/gu, ' ').trim().slice(0, 120) },
+  { key: 'statement', label: '宣言', type: 'text', maxLength: 120, preserveOnPhotoChange: true, normalize: (value) => value.replace(/[a-z]/gu, (letter) => letter.toUpperCase()).replace(/\s+/gu, ' ').trim().slice(0, 120) },
   { key: 'position', label: '位置', type: 'select', options: ['upper', 'center', 'lower'].map((value) => ({ label: value, value })) },
   { key: 'watermarkScale', label: '水印大小', type: 'range', min: 50, max: 150, step: 1, unit: '%' },
   { key: 'backing', label: '深色底衬', type: 'toggle' },
+  { key: 'backingOpacity', label: '底衬不透明度', type: 'range', min: 0, max: 100, step: 1, unit: '%', enabledBy: 'backing' },
 ]
 function photo(): LoadedPhoto {
   return { file: new File([], 'slogan.jpg'), bitmap: {} as ImageBitmap, original: { width: 96, height: 64 }, preview: { width: 96, height: 64 }, orientation: 1, metadata: {}, decodeMs: 1, decodePath: 'bitmap-resize', release: vi.fn() }
@@ -28,7 +29,7 @@ describe('P08 declared editor field validation', () => {
       edited = editorReducer(edited, { type: 'select', key: 'position', value: 'upper' })
       edited = editorReducer(edited, { type: 'edit', key: 'statement', value: 'draft' })
       const replaced = load(edited)
-      expect(replaced.content).toEqual({ ...defaults, position: 'upper', watermarkScale, backing })
+      expect(replaced.content).toEqual({ ...defaults, statement: 'draft', position: 'upper', watermarkScale, backing })
       expect(replaced.photo).not.toBe(loaded.photo)
       expect(loaded.content).toEqual(defaults)
       expect(editorReducer(replaced, { type: 'select', key: 'watermarkScale', value: watermarkScale })).toBe(replaced)
@@ -45,6 +46,25 @@ describe('P08 declared editor field validation', () => {
     expect(load({ ...loaded, content: { ...loaded.content, watermarkScale: value } }).content.watermarkScale).toBe(100)
   })
 
+  it.each([0, 1, 49, 50, 99, 100])('retains valid opacity %s including when the backing is subsequently disabled', (backingOpacity) => {
+    const loaded = load()
+    let edited = editorReducer(loaded, { type: 'select', key: 'backing', value: true })
+    edited = editorReducer(edited, { type: 'select', key: 'backingOpacity', value: backingOpacity })
+    expect(edited.content.backingOpacity).toBe(backingOpacity)
+    expect(editorReducer(edited, { type: 'select', key: 'backingOpacity', value: backingOpacity })).toBe(edited)
+    expect(load(edited).content).toEqual({ ...defaults, backing: true, backingOpacity })
+    edited = editorReducer(edited, { type: 'select', key: 'backing', value: false })
+    expect(load(edited).content).toEqual({ ...defaults, backing: false, backingOpacity })
+    expect(editorReducer(edited, { type: 'select', key: 'backing', value: true }).content.backingOpacity).toBe(backingOpacity)
+  })
+
+  it.each([-1, 101, 0.5, 50.5, NaN, Infinity, -Infinity, '50', '', true, false] satisfies ContentValue[])('rejects invalid opacity %s without changing identity or revision and resets forged values on import', (value) => {
+    const loaded = load()
+    expect(editorReducer(loaded, { type: 'select', key: 'backingOpacity', value })).toBe(loaded)
+    expect(loaded.revision).toBe(1)
+    expect(load({ ...loaded, content: { ...loaded.content, backingOpacity: value } }).content.backingOpacity).toBe(50)
+  })
+
   it.each(['false', 'true', '', 0, 1, NaN] satisfies ContentValue[])('rejects non-boolean toggle %s and does not retain it on replacement', (value) => {
     const loaded = load()
     expect(editorReducer(loaded, { type: 'select', key: 'backing', value })).toBe(loaded)
@@ -54,7 +74,7 @@ describe('P08 declared editor field validation', () => {
   it('rejects undeclared options and cross-type edits even when a default key exists', () => {
     const initial = initialEditorState({ ...defaults, undeclared: 'no field' }, fields)
     const loaded = editorReducer(initial, { type: 'loaded', requestId: 0, photo: photo(), defaults: initial.content })
-    for (const key of ['position', 'watermarkScale', 'backing', 'undeclared']) {
+    for (const key of ['position', 'watermarkScale', 'backing', 'backingOpacity', 'undeclared']) {
       expect(editorReducer(loaded, { type: 'edit', key, value: 'forged' })).toBe(loaded)
     }
     for (const [key, value] of [['statement', 'forged'], ['position', 'invalid'], ['position', 100], ['undeclared', 'changed']] as const) {
@@ -109,6 +129,17 @@ describe('P08 declared editor field validation', () => {
     expect(pending.content.title).toBe('ni \uD83C')
     expect(editorReducer(pending, { type: 'edit', key: 'title', value: 'ni \uD83C', commit: true })).toBe(pending)
     expect(editorReducer(pending, { type: 'edit', key: 'title', value: 'ni 🌱' }).content.title).toBe('ni 🌱')
+  })
+
+  it.each(EXIF_MANAGED_FIELDS)('refreshes EXIF %s even if a text field opts into session preservation', (key) => {
+    const textFields: readonly FieldDefinition[] = [{ key, label: key, type: 'text', maxLength: 120, preserveOnPhotoChange: true }]
+    const initial = initialEditorState({ [key]: 'forged' }, textFields)
+    expect(initial.content[key]).toBe('')
+    const loaded = editorReducer(initial, { type: 'loaded', requestId: 0, photo: { ...photo(), metadata: { [key]: 'first photo' } }, defaults: initial.content })
+    expect(loaded.content[key]).toBe('first photo')
+    const replaced = editorReducer(loaded, { type: 'loaded', requestId: 0, photo: { ...photo(), metadata: { [key]: 'next photo' } }, defaults: initial.content })
+    expect(replaced.content[key]).toBe('next photo')
+    expect(editorReducer(replaced, { type: 'loaded', requestId: 0, photo: photo(), defaults: initial.content }).content[key]).toBe('')
   })
 
   it.each(EXIF_MANAGED_FIELDS)('keeps EXIF %s read-only even under a conflicting range or toggle declaration', (key) => {

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { PhotoPreview } from '../components/PhotoPreview'
+import { StyleCover } from '../components/StyleCover'
 import { ExportPanel } from '../components/ExportPanel'
 import { PhotoImporter } from '../lib/image/importer'
 import { decodePreview } from '../lib/image/decode'
@@ -39,7 +40,6 @@ function TextField({ field, value, onEdit }: {
   field: TextFieldDefinition; value: string; onEdit: (value: string, commit?: boolean) => void
 }) {
   const id = `editor-text-${field.key}`
-  const managed = isExifManagedField(field.key)
   const input = useRef<HTMLInputElement>(null)
   const composing = useRef(false)
   const commitAfterComposition = useRef(false)
@@ -75,10 +75,9 @@ function TextField({ field, value, onEdit }: {
   return <label className="editor-field" htmlFor={id}>
     <span id={`${id}-label`}>{field.label}</span>
     <input ref={input} id={id} type="text" value={compositionDraft ?? value} maxLength={compositionDraft === null ? field.maxLength : undefined}
-      readOnly={managed} placeholder={managed ? '未记录' : field.placeholder ?? '未记录'}
+      placeholder={field.placeholder ?? '未记录'}
       aria-labelledby={`${id}-label`}
       onChange={(event) => {
-        if (managed) return
         const element = event.currentTarget
         const isComposing = composing.current || ('isComposing' in event.nativeEvent && event.nativeEvent.isComposing)
         if (field.normalize && isComposing) {
@@ -90,7 +89,7 @@ function TextField({ field, value, onEdit }: {
         } else updateDraft(element.value, readSelection(element))
       }}
       onPaste={(event) => {
-        if (!field.normalize || managed || composing.current) return
+        if (!field.normalize || composing.current) return
         const inserted = event.clipboardData.getData('text/plain')
         if (!inserted) return
         // Inspect the full insertion before native maxLength can split a grapheme.
@@ -102,14 +101,14 @@ function TextField({ field, value, onEdit }: {
         updateDraft(raw, { start: caret, end: caret, direction: 'none' })
       }}
       onCompositionStart={(event) => {
-        if (!field.normalize || managed) return
+        if (!field.normalize) return
         composing.current = true
         commitAfterComposition.current = false
         pendingSelection.current = null
         setCompositionDraft(event.currentTarget.value)
       }}
       onCompositionEnd={(event) => {
-        if (!field.normalize || managed) return
+        if (!field.normalize) return
         composing.current = false
         setCompositionDraft(null)
         if (commitAfterComposition.current) onEdit(event.currentTarget.value, true)
@@ -118,7 +117,7 @@ function TextField({ field, value, onEdit }: {
       }}
       onBlur={(event) => {
         pendingSelection.current = null
-        if (!field.normalize || managed) return
+        if (!field.normalize) return
         if (composing.current) commitAfterComposition.current = true
         else onEdit(event.currentTarget.value, true)
       }} />
@@ -138,7 +137,7 @@ export function EditorPage({ style }: { readonly style: WatermarkStyleDefinition
 }
 
 function StyleEditor({ style }: { readonly style: WatermarkStyleDefinition }) {
-  const [state, dispatch] = useReducer(editorReducer, style, (definition) => initialEditorState(definition.defaultContent, definition.fields))
+  const [state, dispatch] = useReducer(editorReducer, style, (definition) => initialEditorState(definition.createInitialContent?.() ?? definition.defaultContent, definition.fields))
   const [textSession, setTextSession] = useState({ photo: state.photo, version: 0 })
   // Reset all transient text state before committing a newly accepted photo,
   // even when its defaults are unchanged. Loading and failed requests keep the
@@ -210,7 +209,7 @@ function StyleEditor({ style }: { readonly style: WatermarkStyleDefinition }) {
         return <label className="editor-field" htmlFor={id} key={field.key}>
           <span><span id={`${id}-label`}>{field.label}</span><output htmlFor={id}>{state.content[field.key]}{field.unit}</output></span>
           <input id={id} type="range" min={field.min} max={field.max} step={field.step} value={Number(state.content[field.key])}
-            disabled={!available || !state.photo || isExifManagedField(field.key)} aria-labelledby={`${id}-label`}
+            disabled={!available || !state.photo || isExifManagedField(field.key) || (field.enabledBy !== undefined && state.content[field.enabledBy] !== true)} aria-labelledby={`${id}-label`}
             onChange={(event) => dispatch({ type: 'select', key: field.key, value: event.currentTarget.valueAsNumber })} />
         </label>
       }
@@ -266,8 +265,7 @@ function StyleEditor({ style }: { readonly style: WatermarkStyleDefinition }) {
           {state.photo ? <div className="summary-content editor-fields">
             <h2>照片设置</h2>
             {style.fields.filter((field) => field !== paletteField).map(renderField)}
-          </div> : <div className="summary-preview"><img src={style.thumbnail} alt={style.thumbnailAlt}
-            width={style.thumbnailDimensions?.width} height={style.thumbnailDimensions?.height} /></div>}
+          </div> : <StyleCover style={style} className="summary-preview" />}
           {paletteField && palette && <div id="palette-status" className="summary-content palette-settings"
             data-palette-status={palette.status} data-palette-colors={JSON.stringify(palette.colors)}
             data-palette-count={palette.count} data-palette-job={palette.job} data-palette-mode={palette.mode ?? ''}

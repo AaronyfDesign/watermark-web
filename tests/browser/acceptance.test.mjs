@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, writeFile, readdir, copyFile, rm, stat, renam
 import { tmpdir, homedir, platform, arch, cpus, totalmem } from 'node:os'
 import { resolve, join, basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createFixtures, verifyExport, verifyIAmExport, comparePreviewToExport, compareIAmPreviewToExport } from './fixtures.mjs'
+import { createFixtures, verifyCoverAsset, verifyExport, verifyPoetryTextEdit, comparePoetryTextRegions, comparePngReadback, verifyIAmExport, comparePreviewToExport, compareIAmPreviewToExport } from './fixtures.mjs'
 import { installProbe } from './probe.mjs'
 import { collectUiMicrocopyViolations, uiMicrocopyRules } from '../assertions/ui-microcopy.ts'
 
@@ -18,9 +18,13 @@ const base = (process.env.ACCEPTANCE_URL ?? 'http://127.0.0.1:5173').replace(/\/
 const galleryPath = new URL(`${base}/`).pathname
 const editorLink = `a[href="${galleryPath}editor/poetry-of-nature"]`
 const iamLink = `a[href="${galleryPath}editor/i-am-slogan"]`
-const IAM = { statement: '#editor-text-statement', position: '#editor-select-position', scale: '#editor-range-watermarkScale', backing: '#editor-toggle-backing' }
+const IAM = { statement: '#editor-text-statement', position: '#editor-select-position', scale: '#editor-range-watermarkScale',
+  backing: '#editor-toggle-backing', backingOpacity: '#editor-range-backingOpacity' }
+const INITIAL_STATEMENTS = ['SLOGAN', 'DEFAULT', 'whatever it takes']
 const QUALITY = '.export-settings input[type=range]'
 const EXIF_KEYS = ['photographedAt', 'equipment', 'focalLength', 'aperture', 'shutterSpeed', 'iso']
+const EDITED_EXIF = { photographedAt: '2025.01.23 04:56:07', equipment: 'EDITED CAMERA Z9',
+  focalLength: '85mm', aperture: 'f/5.6', shutterSpeed: '1/800', iso: 'ISO1600' }
 const run = process.env.ACCEPTANCE_RUN ?? 'development'
 assert.match(run, /^[a-z0-9-]+$/u)
 const phase = process.env.ACCEPTANCE_PHASE ?? 'P08'
@@ -85,49 +89,106 @@ async function noUiHints(label) {
 async function paletteMessage() {
   return evaluate('document.querySelector(`.palette-settings [role=status]`)?.textContent ?? null')
 }
-async function verifyGalleryCover(label) {
-  await wait('Array.from(document.querySelectorAll(`.style-sample`)).every(img => img.complete && img.naturalWidth > 0)')
-  const cards = await evaluate(`Array.from(document.querySelectorAll('.style-card'), card => {
-    const img = card.querySelector('img'), box = img.getBoundingClientRect(), frame = img.closest('figure').getBoundingClientRect();
-    return { title:card.querySelector('h2').textContent, src:img.currentSrc,
-      width:img.naturalWidth, height:img.naturalHeight, fit:getComputedStyle(img).objectFit,
-      declared:[img.getAttribute('width'),img.getAttribute('height')],
-      box:{x:box.x,y:box.y,width:box.width,height:box.height},
-      frame:{x:frame.x,y:frame.y,width:frame.width,height:frame.height} };
-  })`)
-  assert.ok(cards.length > 0)
-  for (const card of cards) {
-    assert.ok(card.width > 0 && card.height > 0, `Unloaded card: ${card.title}`)
-    assert.notEqual(card.fit, 'cover', `Cropped card: ${card.title}`)
-    assert.ok(Math.abs(card.box.width / card.box.height - card.width / card.height) < 0.002, `Distorted card: ${card.title}`)
-    assert.ok(card.box.x >= card.frame.x && card.box.y >= card.frame.y - 3)
-    assert.ok(card.box.x + card.box.width <= card.frame.x + card.frame.width + 1)
-    assert.ok(card.box.y + card.box.height <= card.frame.y + card.frame.height + 1)
+// Observe the same StyleCover DOM in both contexts; no application imports.
+function readCovers(selector) {
+  const rectangle = (element) => {
+    const { x, y, width, height } = element.getBoundingClientRect()
+    return { x, y, width, height }
   }
-  const poetry = cards.find(card => card.title === 'POETRY OF NATURE')
-  assert.ok(poetry)
-  assert.match(poetry.src, /\/cover(?:-[\w-]+)?\.webp$/u)
-  assert.deepEqual([poetry.width, poetry.height], [1447, 2570])
-  assert.deepEqual(poetry.declared, ['1447', '2570'])
-  assert.equal(poetry.fit, 'contain')
-  const delivered = await evaluate(`(async()=>{const r=await fetch(${JSON.stringify(poetry.src)});const b=await r.arrayBuffer();return {status:r.status,type:r.headers.get('content-type'),bytes:b.byteLength,sha256:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),v=>v.toString(16).padStart(2,'0')).join('')}})()`)
-  assert.equal(delivered.status, 200)
-  assert.match(delivered.type, /^image\/webp/u)
-  const approved = await readFile(new URL('../../src/styles/poetry-of-nature/cover.webp', import.meta.url))
-  assert.equal(delivered.bytes, approved.length)
-  assert.equal(delivered.sha256, createHash('sha256').update(approved).digest('hex'))
+  return [...document.querySelectorAll(selector)].map((root) => {
+    const img = root.querySelector('img'), cover = img.closest('figure'), frame = img.parentElement
+    const css = getComputedStyle(img)
+    return { title: root.querySelector('h2')?.textContent ?? document.querySelector('h1')?.textContent,
+      src: img.currentSrc, alt: img.alt, width: img.naturalWidth, height: img.naturalHeight,
+      declared: [img.getAttribute('width'), img.getAttribute('height')], fit: css.objectFit,
+      maxInlineSize: css.maxInlineSize, maxBlockSize: css.maxBlockSize,
+      sharedCover: cover.classList.contains('style-cover'), sharedFrame: frame.classList.contains('style-cover-frame'),
+      aspectRatio: getComputedStyle(cover).aspectRatio, box: rectangle(img), frame: rectangle(cover),
+      imageFrame: rectangle(frame), card: rectangle(root), viewport: innerWidth }
+  })
+}
+function assertCover(image) {
+  assert.equal(image.sharedCover, true, 'Use the shared .style-cover in gallery and editor')
+  assert.equal(image.sharedFrame, true)
+  assert.equal(image.aspectRatio, '1 / 1')
+  closeTo(image.frame.width, image.frame.height, 1, 'Square cover')
+  assert.ok(image.width > 0 && image.height > 0, `Unloaded cover: ${image.title}`)
+  assert.deepEqual(image.declared, [String(image.width), String(image.height)], 'Declared dimensions must match natural dimensions')
+  assert.equal(image.fit, 'contain', `Cropped cover: ${image.title}`)
+  assert.equal(image.maxInlineSize, '100%')
+  assert.equal(image.maxBlockSize, '100%')
+  assert.ok(image.box.width > 0 && image.box.height > 0)
+  assert.ok(Math.abs(image.box.width / image.box.height - image.width / image.height) < 0.002, `Distorted cover: ${image.title}`)
+  for (const frame of [image.frame, image.imageFrame]) {
+    assert.ok(image.box.x >= frame.x && image.box.y >= frame.y - 3, 'Cover must remain inside its frame (including hover translation)')
+    assert.ok(image.box.x + image.box.width <= frame.x + frame.width + 1)
+    assert.ok(image.box.y + image.box.height <= frame.y + frame.height + 1)
+  }
+  assert.ok(image.frame.x >= 0 && image.frame.x + image.frame.width <= image.viewport + 1)
+  assert.match(image.src, /\/cover(?:-[\w-]+)?\.webp$/u)
+  assert.ok(image.alt.trim().length > 12, 'Cover needs a descriptive alt, not only a style name')
+  const isIam = image.title === 'I AM SLOGAN'
+  assert.deepEqual([image.width, image.height], isIam ? [2300, 1534] : [1447, 2570])
+  if (isIam) {
+    assert.match(image.alt, /雪山/u)
+    assert.match(image.alt, /I AM THE ONLY WITNESS/u)
+    assert.match(image.alt, /©\uFE0F?Aaronyf/u)
+  }
+}
+async function verifyGalleryCover(label) {
+  await wait('document.querySelectorAll(`.style-sample`).length === 2 && Array.from(document.querySelectorAll(`.style-sample`)).every(img => img.complete && img.naturalWidth > 0)')
+  const cards = await evaluate(`(${readCovers.toString()})('.style-card')`)
+  assert.equal(cards.length, 2)
+  assert.deepEqual(cards.map((card) => card.title).sort(), ['I AM SLOGAN', 'POETRY OF NATURE'])
+  cards.forEach(assertCover)
+  const layout = await evaluate(`(()=>{const css=getComputedStyle(document.querySelector('.style-grid'));return {columns:css.gridTemplateColumns.split(' ').length,columnGap:parseFloat(css.columnGap),rowGap:parseFloat(css.rowGap),width:innerWidth,scrollWidth:document.documentElement.scrollWidth}})()`)
+  assert.ok(layout.scrollWidth <= layout.width)
+  for (const key of ['width', 'height']) {
+    closeTo(cards[0].frame[key], cards[1].frame[key], 1, `Equal cover ${key}`)
+    closeTo(cards[0].card[key], cards[1].card[key], 1, `Equal card ${key}`)
+  }
+  if (layout.width > 720) {
+    assert.equal(layout.columns, 2, 'Desktop gallery must have two columns')
+    closeTo(cards[0].frame.y, cards[1].frame.y, 1, 'Cover row alignment')
+    closeTo(cards[1].card.x - cards[0].card.x - cards[0].card.width, layout.columnGap, 1, 'Equal desktop grid gap')
+  } else {
+    assert.equal(layout.columns, 1, '390px gallery must have one column')
+    closeTo(cards[0].frame.x, cards[1].frame.x, 1, 'Cover column alignment')
+    closeTo(cards[1].card.y - cards[0].card.y - cards[0].card.height, layout.rowGap, 1, 'Equal narrow grid gap')
+  }
+  const delivered = {}
+  for (const card of cards) {
+    const id = card.title === 'I AM SLOGAN' ? 'i-am-slogan' : 'poetry-of-nature'
+    const response = await evaluate(`(async()=>{const r=await fetch(${JSON.stringify(card.src)});const b=await r.arrayBuffer();return {status:r.status,type:r.headers.get('content-type'),bytes:b.byteLength,sha256:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),v=>v.toString(16).padStart(2,'0')).join('')}})()`)
+    assert.equal(response.status, 200)
+    assert.match(response.type, /^image\/webp/u)
+    const approved = await verifyCoverAsset(new URL(`../../src/styles/${id}/cover.webp`, import.meta.url), {
+      width: card.width, height: card.height, size: id === 'i-am-slogan' ? 192230 : undefined,
+    })
+    assert.equal(response.bytes, approved.size)
+    assert.equal(response.sha256, approved.hash)
+    delivered[id] = { ...response, approved }
+  }
   report.coverChecks ??= []
-  report.coverChecks.push({ label, cards, delivered })
+  report.coverChecks.push({ label, cards, layout, delivered })
   await save()
 }
 async function verifyEditorCover() {
   await wait('!!document.querySelector(`.summary-preview img`)?.complete && document.querySelector(`.summary-preview img`)?.naturalWidth > 0')
-  const image = await evaluate(`(()=>{const img=document.querySelector('.summary-preview img'),r=img.getBoundingClientRect();return {width:img.naturalWidth,height:img.naturalHeight,ratio:r.width/r.height,fit:getComputedStyle(img).objectFit,src:img.currentSrc,path:location.pathname}})()`)
-  const isIam = image.path.endsWith('/editor/i-am-slogan')
-  assert.deepEqual([image.width, image.height], isIam ? [1200, 800] : [1447, 2570])
-  assert.ok(Math.abs(image.ratio - image.width / image.height) < 0.002)
-  assert.notEqual(image.fit, 'cover')
-  assert.match(image.src, isIam ? /(?:\/sample(?:-[\w-]+)?\.svg$|^data:image\/svg\+xml;base64,)/u : /\/cover(?:-[\w-]+)?\.webp$/u)
+  const images = await evaluate(`(${readCovers.toString()})('.summary-preview')`)
+  assert.equal(images.length, 1)
+  const image = images[0]
+  assertCover(image)
+  const gallery = report.coverChecks?.flatMap((check) => check.cards).find((card) => card.title === image.title)
+  assert.ok(gallery, 'Verify the delivered gallery asset before editor reuse')
+  for (const key of ['src', 'alt', 'width', 'height', 'fit', 'aspectRatio']) assert.equal(image[key], gallery[key], `Shared cover ${key}`)
+  report.editorCoverChecks ??= []
+  for (const other of report.editorCoverChecks.filter((entry) => entry.viewport === image.viewport && entry.title !== image.title)) {
+    closeTo(image.frame.width, other.frame.width, 1, 'Editor styles reuse equal-sized cover boxes')
+    closeTo(image.frame.height, other.frame.height, 1, 'Editor styles reuse equal-sized cover boxes')
+  }
+  report.editorCoverChecks.push(image)
+  await save()
 }
 async function snapshot(name, capture = false) {
   const state = await action({ action: 'snapshot', interactive: true })
@@ -146,7 +207,7 @@ async function snapshot(name, capture = false) {
   await action({ action: 'viewport', ...viewport, deviceScaleFactor: 2 })
   const geometry = await evaluate(`({ width:innerWidth,height:innerHeight,dpr:devicePixelRatio,scrollWidth:document.documentElement.scrollWidth,
     scrollHeight:Math.max(innerHeight,document.documentElement.scrollHeight,document.body.scrollHeight),
-    regions:[...document.querySelectorAll('.style-card,.photo-workspace,.editor-summary,.editor-field,.button')].map(e=>{
+    regions:[...document.querySelectorAll('.style-card,.style-cover,.photo-workspace,.editor-summary,.editor-field,.button')].map(e=>{
       const r=e.getBoundingClientRect();return {className:e.className,x:r.x,y:r.y,width:r.width,height:r.height}
     }) })`)
   assert.equal(geometry.width, viewport.width)
@@ -158,6 +219,7 @@ async function snapshot(name, capture = false) {
     assert.ok(region.x >= 0 && region.x + region.width <= viewport.width + 1, `Clipped region at ${name}: ${region.className}`)
   }
   if (name.endsWith('gallery')) await verifyGalleryCover(name)
+  if (name.endsWith('editor-empty')) await verifyEditorCover()
   // Capture the current CatDesk WEB page, not the OS desktop or only the canvas.
   // Keep the raw response so a changed CLI protocol cannot silently lose evidence.
   const target = join(evidence, `${name}.png`)
@@ -265,7 +327,7 @@ async function resetOptions() {
   await select('#palette-count', 5)
   await wait('document.querySelector(`#palette-status`).dataset.paletteStatus === `ready`')
 }
-async function exifDom(source) {
+async function exifDom(source, expectedContent = source.exifContent) {
   const controls = await evaluate(`Array.from(document.querySelectorAll('.editor-fields input'), e => ({
     id:e.id,value:e.value,readOnly:e.readOnly,disabled:e.disabled,type:e.type,
     label:document.getElementById(e.getAttribute('aria-labelledby'))?.textContent,
@@ -282,16 +344,17 @@ async function exifDom(source) {
     const input = controls.find((control) => control.id === `editor-text-${key}`)
     assert.ok(input, `Missing EXIF field ${key}`)
     assert.equal(input.type, 'text')
-    assert.equal(input.readOnly, true, `${key} must be readOnly`)
-    assert.equal(input.disabled, false, `${key} must remain accessible/copyable`)
+    assert.equal(input.readOnly, false, `${key} must be editable`)
+    assert.equal(input.disabled, false, `${key} must remain editable/accessible/copyable`)
     assert.ok(input.label && input.tabIndex >= 0)
     assert.equal(input.describedBy, null, `${key} must not retain an instructional description`)
-    assert.equal(input.value, source.exifContent[key], `${key} differs from the actual source EXIF`)
+    assert.equal(input.value, expectedContent[key], expectedContent === source.exifContent
+      ? `${key} differs from the actual source EXIF` : `${key} differs from the explicitly edited value`)
     assert.equal(input.placeholder, '未记录')
   }
   return controls
 }
-async function canvasText(source, title, dimensions) {
+async function canvasText(source, title, dimensions, expectedContent = source.exifContent) {
   const lines = await evaluate('window.__p05.lines')
   // The title is drawn as a whole; the tracked timestamp is drawn grapheme by
   // grapheme. Join the final frame, not text from earlier imports or edits.
@@ -299,10 +362,11 @@ async function canvasText(source, title, dimensions) {
   assert.ok(index >= 0, 'Missing uppercase Canvas title')
   const frame = lines.slice(index)
   assert.ok(frame.every((line) => line.canvas.join('x') === dimensions), 'Text was not drawn at the expected canvas size')
-  const content = source.exifContent
+  const content = expectedContent
   const expected = title.toUpperCase() + `PHOTOGRAPHED IN : ${content.photographedAt || 'YYYY.MM.DD HH:mm:ss'}`
     + content.equipment + ['focalLength', 'aperture', 'shutterSpeed', 'iso'].map((key) => content[key]).filter(Boolean).join('\u2002\u2002\u2002')
-  assert.equal(frame.map((line) => line.text).join(''), expected, 'Canvas text differs from source EXIF')
+  assert.equal(frame.map((line) => line.text).join(''), expected, expectedContent === source.exifContent
+    ? 'Canvas text differs from source EXIF' : 'Canvas text differs from edited EXIF content')
   assert.ok(frame.every(line => !/丁满|©/u.test(line.text)), 'Static cover credit leaked into a user preview/export')
   return frame
 }
@@ -343,10 +407,10 @@ async function canvasFile(name) {
   await writeFile(path, Buffer.from(encoded, 'base64'))
   return path
 }
-async function download(source, options = {}, retain = false) {
+async function download(source, options = {}, retain = false, expectedContent = source.exifContent) {
   await health(`download: ${source.name}`)
   const before = new Set(await readdir(downloads))
-  const controls = await exifDom(source)
+  const controls = await exifDom(source, expectedContent)
   await evaluate('window.__p05.lines.length=0;document.querySelector(`.export-button`).scrollIntoView({block:`center`})')
   await click('.export-button')
   await wait('!!document.querySelector(`.export-settings [role=alert]`) || (!!document.querySelector(`.export-receipt`) && !document.querySelector(`.export-button`).disabled)')
@@ -371,12 +435,66 @@ async function download(source, options = {}, retain = false) {
   await rm(downloaded) // Only the new file created by this exact test action.
   const verified = await verifyExport(source, path, options)
   assert.equal(verified.size, Number(state.receipt.exportBytes))
-  const text = await canvasText(source, controls[0].value, state.receipt.exportCanvas)
-  const item = { name: source.name, options, receipt: state.receipt, verified, rawExif: source.rawExif, controls, text, path: retain ? path : null }
+  const text = await canvasText(source, controls[0].value, state.receipt.exportCanvas, expectedContent)
+  const item = { name: source.name, options, receipt: state.receipt, verified, rawExif: source.rawExif, expectedContent: { ...expectedContent }, controls, text, path: retain ? path : null }
   report.samples.push(item)
   await save()
   if (retain && verified.size < 300_000) await copyFile(path, join(evidence, `${sequence}-${expected}`))
   return { path, state, verified }
+}
+async function editPoetryExif(source, label) {
+  const expected = { ...source.exifContent }
+  await exifDom(source)
+  await select('.export-settings label:nth-of-type(1) select', 100)
+  await select('.export-settings label:nth-of-type(2) select', 'image/png')
+  let previousPreview = await canvasFile(`${label}-before`)
+  let previousExport = await download(source, { format: 'png' })
+  const edits = []
+  for (const key of EXIF_KEYS) {
+    const before = await current(), offset = await evaluate('window.__p05.timings.edits.length')
+    await evaluate('window.__p05.lines.length=0')
+    await action({ action: 'fill', selector: `#editor-text-${key}`, value: EDITED_EXIF[key] })
+    await wait(`document.querySelector('.photo-preview canvas')?.dataset.renderSequence !== ${JSON.stringify(before.preview.renderSequence)}`)
+    expected[key] = EDITED_EXIF[key]
+    const controls = await exifDom(source, expected), after = await current()
+    const dimensions = await evaluate('(()=>{const c=document.querySelector(`.photo-preview canvas`);return `${c.width}x${c.height}`})()')
+    const text = await canvasText(source, controls[0].value, dimensions, expected)
+    assert.deepEqual(after.counts, before.counts, 'EXIF edits must not decode images or create workers')
+    assert.equal(after.palette.paletteJob, before.palette.paletteJob)
+    const timings = await probeRecords('edits', offset)
+    assert.ok(timings.length >= 1)
+    assert.ok(timings.every((entry) => entry.elapsed <= 100 && entry.bitmapDelta === 0 && entry.workerDelta === 0
+      && entry.paletteJobBefore === entry.paletteJobAfter), JSON.stringify(timings))
+    const preview = await canvasFile(`${label}-${key}`)
+    const previewPixels = await verifyPoetryTextEdit(previousPreview, preview, source, key)
+    const exported = await download(source, { format: 'png' }, false, expected)
+    const exportPixels = await verifyPoetryTextEdit(previousExport.path, exported.path, source, key)
+    const comparison = await comparePreviewToExport(preview, exported.path)
+    const textRegions = await comparePoetryTextRegions(preview, exported.path, source)
+    edits.push({ key, value: expected[key], controls, text, timings, previewPixels, exportPixels, comparison, textRegions })
+    await rm(previousPreview)
+    await rm(previousExport.path)
+    previousPreview = preview
+    previousExport = exported
+  }
+  assert.equal(edits.length, 6)
+  const previewPath = join(evidence, `${label}-preview.png`), pngPath = join(evidence, `${label}-export.png`)
+  await copyFile(previousPreview, previewPath)
+  await copyFile(previousExport.path, pngPath)
+  await select('.export-settings label:nth-of-type(2) select', 'image/jpeg')
+  const jpeg = await download(source, { format: 'jpeg' }, false, expected)
+  const jpegComparison = await comparePreviewToExport(previousPreview, jpeg.path)
+  const jpegTextRegions = await comparePoetryTextRegions(previousPreview, jpeg.path, source)
+  const jpegPath = join(evidence, `${label}-export.jpg`)
+  await copyFile(jpeg.path, jpegPath)
+  report.poetryExifEdits ??= []
+  report.poetryExifEdits.push({ label, name: source.name, rawExif: source.rawExif, sourceContent: source.exifContent,
+    editedContent: { ...expected }, edits, previewPath, pngPath, jpegPath, jpegComparison, jpegTextRegions })
+  await rm(previousPreview)
+  await rm(previousExport.path)
+  await rm(jpeg.path)
+  await save()
+  return expected
 }
 async function paletteCheck(count) {
   await health(`palette ${count} swatches`)
@@ -399,7 +517,9 @@ async function iamDom(defaults = false) {
   const dom = await evaluate(`(() => {
     const controls = [...document.querySelectorAll('.editor-fields input,.editor-fields select,.editor-fields textarea')]
       .map(e => ({ id:e.id,type:e.type,value:e.value,checked:e.checked,readOnly:e.readOnly,disabled:e.disabled,
-        min:e.min,max:e.max,maxLength:e.maxLength,role:e.getAttribute('role'),
+        min:e.min,max:e.max,step:e.step,maxLength:e.maxLength,role:e.getAttribute('role'),
+        label:document.getElementById(e.getAttribute('aria-labelledby'))?.textContent,
+        output:e.closest('label')?.querySelector('output')?.textContent,
         options:e.options ? [...e.options].map(o=>o.value) : null }));
     return { title:document.querySelector('h1')?.textContent,controls,
       loaded:!!document.querySelector('.photo-preview canvas'),
@@ -414,9 +534,10 @@ async function iamDom(defaults = false) {
   assert.doesNotMatch(dom.text, /P07 SYNTHETIC|2026\.12\.02|50mm|f\/2\.8|1\/125|ISO200|主色|PHOTOGRAPHED IN/u)
   // The shared editor shows its thumbnail before upload, not editable fields.
   if (!dom.loaded && dom.controls.length === 0) return null
-  assert.deepEqual(dom.controls.map((control) => `#${control.id}`).sort(), Object.values(IAM).sort(), 'Only the four I AM fields are editable')
+  assert.deepEqual(dom.controls.map((control) => `#${control.id}`).sort(), Object.values(IAM).sort(), 'Only the five declared I AM controls are present')
   const field = (selector) => dom.controls.find((control) => `#${control.id}` === selector)
   const statement = field(IAM.statement), position = field(IAM.position), scale = field(IAM.scale), backing = field(IAM.backing)
+  const backingOpacity = field(IAM.backingOpacity)
   assert.equal(statement.type, 'text')
   assert.equal(statement.readOnly, false)
   assert.equal(statement.disabled, false)
@@ -427,13 +548,23 @@ async function iamDom(defaults = false) {
   assert.equal(scale.max, '150')
   assert.equal(backing.type, 'checkbox')
   assert.equal(backing.role, 'switch')
+  assert.equal(backingOpacity.type, 'range')
+  assert.equal(backingOpacity.min, '0')
+  assert.equal(backingOpacity.max, '100')
+  assert.equal(backingOpacity.step, '1')
+  assert.equal(backingOpacity.label, '底衬不透明度')
+  assert.equal(backingOpacity.output, `${backingOpacity.value}%`)
+  assert.equal(backingOpacity.disabled, !backing.checked, 'Opacity slider follows the backing switch')
+  assert.ok(Number.isInteger(Number(backingOpacity.value)) && Number(backingOpacity.value) >= 0 && Number(backingOpacity.value) <= 100)
   if (defaults) {
-    assert.equal(statement.value, 'STILL BLOOMING')
+    assert.ok([...INITIAL_STATEMENTS, 'WHATEVER IT TAKES'].includes(statement.value), `Invalid initial statement: ${statement.value}`)
+    assert.equal(backingOpacity.value, '50')
     assert.equal(position.value, JSON.stringify('center'))
     assert.equal(scale.value, '100')
     assert.equal(backing.checked, false)
   }
-  return { statement: statement.value, position: JSON.parse(position.value), watermarkScale: Number(scale.value), backing: backing.checked, maxLength: statement.maxLength }
+  return { statement: statement.value, position: JSON.parse(position.value), watermarkScale: Number(scale.value),
+    backing: backing.checked, backingOpacity: Number(backingOpacity.value), maxLength: statement.maxLength }
 }
 async function iamNetwork(label) {
   const network = await evaluate('window.__p05.networkReport()')
@@ -507,17 +638,22 @@ async function iamGeometry(content, dimensions, label) {
     closeTo(left.height, right.height, 1, 'Equal block height')
   }
   const otherFills = fills.filter((operation) => operation !== yellow[0])
-  assert.equal(otherFills.length, content.backing && statement ? 1 : 0, 'Backing belongs only inside a nonempty right block')
+  const expectedBackingAlpha = content.backing && statement ? content.backingOpacity / 100 : 0
+  assert.equal(otherFills.length, expectedBackingAlpha > 0 ? 1 : 0, 'Backing belongs only inside a nonempty right block with positive opacity')
   let backingAlpha = 0
   if (otherFills.length) {
     const backing = otherFills[0], area = rect(backing)
     const rgba = /^rgba?\(0,\s*0,\s*0(?:,\s*([\d.]+))?\)$/u.exec(backing.fill)
     assert.ok(backing.fill === '#000000' || rgba, 'Backing must be black')
     backingAlpha = backing.alpha * Number(rgba?.[1] ?? 1)
-    assert.ok(backingAlpha > 0 && backingAlpha < 1, 'Backing must be translucent')
-    assert.ok(area.x >= right.x - 1 && area.y >= right.y - 1 && area.x + area.width <= right.x + right.width + 1 && area.y + area.height <= right.y + right.height + 1)
-    assert.ok(area.width >= right.width - 2 * strokeWidth - 2 && area.height >= right.height - 2 * strokeWidth - 2)
+    assert.ok(backingAlpha > 0 && backingAlpha <= 1, 'Positive backing may be translucent or fully opaque')
+    closeTo(area.x, right.x + strokeWidth, 1, 'Backing inset x')
+    closeTo(area.y, right.y + strokeWidth, 1, 'Backing inset y')
+    closeTo(area.width, right.width - 2 * strokeWidth, 1, 'Backing inner width')
+    closeTo(area.height, right.height - 2 * strokeWidth, 1, 'Backing inner height')
   }
+  // Canvas serializes rgba alpha to limited precision; default 50% is never the old 18%.
+  closeTo(backingAlpha, expectedBackingAlpha, 1 / 255, 'Backing alpha follows the UI opacity and switch')
   const textOps = frame.filter((operation) => operation.method === 'fillText')
   assert.deepEqual(textOps.map((operation) => operation.args[0]), statement ? ['I AM', statement] : ['I AM'], 'Canvas must contain only the normalized I AM statement, no EXIF')
   const text = textOps.map((operation, index) => {
@@ -569,11 +705,13 @@ async function iamPreviewGeometry(label) {
   return iamLastPreview
 }
 async function uploadIAm(source) {
+  const previousContent = await iamDom()
   await resetIAmTrace()
   const old = await evaluate('document.querySelector(`.photo-preview canvas`)?.dataset.renderSequence ?? null')
   await action({ action: 'upload', selector: 'input[type=file]', files: [source.path] })
   await wait(`document.querySelector('.photo-info')?.textContent.includes(${JSON.stringify(source.name)}) && !!document.querySelector('.photo-preview canvas')?.dataset.renderSequence && document.querySelector('.photo-preview canvas').dataset.renderSequence !== ${JSON.stringify(old)} && document.querySelector('.export-button')?.disabled === false`)
   const state = await iamState()
+  if (previousContent) assert.deepEqual(await iamDom(), previousContent, 'Replacing a photo must preserve the current statement and all I AM controls')
   assert.ok(state.info.includes(`${source.width} × ${source.height}`))
   const geometry = await iamPreviewGeometry(`import ${source.name}`)
   closeTo(geometry.canvas[0] / geometry.canvas[1], source.width / source.height, 2 / Math.min(...geometry.canvas), 'Preview photo aspect')
@@ -665,7 +803,7 @@ async function restoreIAmViewport(narrow) {
   assert.equal(await evaluate('devicePixelRatio'), 2)
   assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true)
 }
-async function downloadIAm(source, options = {}, evidenceName) {
+async function downloadIAm(source, options = {}, evidenceName, retainDownload = false) {
   await health(`I AM download: ${source.name}`)
   await commitIAmInput()
   const content = await iamDom()
@@ -701,7 +839,7 @@ async function downloadIAm(source, options = {}, evidenceName) {
   await rm(downloaded)
   let verified, comparison
   try {
-    verified = await verifyIAmExport(source, path, { ...options, geometry })
+    verified = await verifyIAmExport(source, path, { ...options, geometry, backing: content.backing, backingOpacity: content.backingOpacity })
     assert.equal(verified.size, Number(state.receipt.exportBytes))
     comparison = await compareIAmPreviewToExport(preview, path)
   } catch (error) {
@@ -732,21 +870,27 @@ async function downloadIAm(source, options = {}, evidenceName) {
     await copyFile(path, item.exportPath)
     await copyFile(preview, item.previewPath)
   }
+  // Only the added clear/0%/disabled equivalence cases retain their real PNG
+  // until pixel comparison; the owning loop removes it and suite cleanup covers failures.
+  if (retainDownload) item.downloadPath = path
   report.iAm.samples.push(item)
   await iamNetwork(`download ${expected}`)
-  await rm(path)
+  if (!retainDownload) await rm(path)
   await rm(preview)
   await save()
   return item
 }
 
-await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, async (t) => {
+// P10 adds six-field pixel exports and the full 0/50/100% alpha matrix.
+// This is only the suite watchdog; per-preview/edit performance budgets stay unchanged.
+await test(`${phase} actual integrated-browser acceptance`, { timeout: 3_600_000 }, async (t) => {
   // Preserve the ENTIRE previous run, including screenshots and downloads, not just JSON.
   const archive = `${evidence}-before-${Date.now()}`
   try { await rename(evidence, archive); report.previousEvidence = archive }
   catch (error) { if (error.code !== 'ENOENT') throw error }
   await mkdir(evidence, { recursive: true })
   await copyFile(new URL('../../src/styles/poetry-of-nature/cover.webp', import.meta.url), join(evidence, 'final-cover.webp'))
+  await copyFile(new URL('../../src/styles/i-am-slogan/cover.webp', import.meta.url), join(evidence, 'iam-final-cover.webp'))
   report.testIdentity = Object.fromEntries(await Promise.all(['acceptance.test.mjs', 'probe.mjs', 'fixtures.mjs', '../assertions/ui-microcopy.ts'].map(async (name) =>
     [name, createHash('sha256').update(await readFile(new URL(name, import.meta.url))).digest('hex')])))
   fixtureRoot = await mkdtemp(join(tmpdir(), 'watermark-p08-sources-'))
@@ -787,7 +931,7 @@ await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
     })
   }
   const find = (category) => fixtures.find((fixture) => fixture.category === category)
-  await check('homepage, keyboard entry, EXIF read-only values, title edits, palette and download', async () => {
+  await check('homepage, keyboard entry, EXIF automatic values and editable fields, title edits, palette and download', async () => {
     await action({ action: 'navigate', url: `${base}/` })
     await action({ action: 'viewport', width: 1440, height: 1000 })
     await snapshot('gallery')
@@ -844,7 +988,8 @@ await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
       report.checks.push({ name: 'font failure blocks preview/export without fallback font', state: await current() })
       await snapshot('font-failure')
     } finally { await evaluate('document.fonts.load=window.__p05.fontLoad;delete window.__p05.fontLoad') }
-    // Both absent and populated EXIF remain focusable, selectable and immutable.
+    // Preserve source-EXIF, focus and selection checks for absent/populated values.
+    // Actual six-field edits are exercised separately, without replacing these checks.
     for (const candidate of [missing, source]) {
       await upload(candidate)
       await snapshot(candidate === missing ? 'editor-no-exif' : 'editor-exif')
@@ -852,7 +997,6 @@ await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
       for (const key of EXIF_KEYS) {
         const selector = `#editor-text-${key}`
         await click(selector)
-        await action({ action: 'press', key: 'X' })
         const selection = await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.select();return {active:document.activeElement===e,text:e.value.slice(e.selectionStart,e.selectionEnd)}})()`)
         assert.equal(selection.active, true)
         assert.equal(selection.text, candidate.exifContent[key])
@@ -866,7 +1010,7 @@ await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
     await snapshot('editor-loaded')
     assert.equal(await evaluate('document.querySelector(`.photo-toolbar button`)?.textContent'), '更换照片')
     assert.equal(await evaluate('!!document.querySelector(`.upload-placeholder`)'), false)
-    // Preserve seven timed editing samples; only title is editable under P07.
+    // Preserve all seven original title-edit timing samples alongside the six-field edits.
     for (let i = 0; i < 7; i++) {
       const old = await evaluate('document.querySelector(`canvas`).dataset.renderSequence')
       await evaluate('window.__p05.lines.length=0')
@@ -890,6 +1034,14 @@ await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
     await copyFile(preview, join(evidence, 'edited-preview.png'))
     assert.equal(await evaluate('[...document.querySelectorAll(`label`)].some(e=>/GPS|纬度|经度/i.test(e.textContent))'), false)
     await snapshot('editor-edited')
+  })
+  await check('Poetry six EXIF fields edit from source and empty values into preview and real JPEG/PNG pixels', async () => {
+    for (const source of [find('no-exif'), fixtures.find((fixture) => fixture.category === 'orientation' && fixture.orientation === 6)]) {
+      await upload(source) // Always verify real source EXIF before any override.
+      await editPoetryExif(source, source.category === 'no-exif' ? 'poetry-empty-exif-edited' : 'poetry-source-exif-edited')
+      await upload(source) // Reimport restores source metadata, not stale overrides.
+      await exifDom(source)
+    }
   })
   await check('18-file matrix, full-size decoded downloads and direction pixels', async () => {
     for (const source of fixtures) {
@@ -1164,7 +1316,7 @@ await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
       workerMs: report.cycles.map((entry) => Number(entry.palette.paletteMs)), longTasks: report.timings.longTasks,
     }
   })
-  // Poetry's complete suite and budgets above run unchanged before enabling P08 hooks.
+  // Poetry's complete legacy matrix/budgets and added EXIF edits run before enabling I AM hooks.
   await check('I AM gallery entry, defaults, normalized text, geometry controls and live exports', async () => {
     await collectProbe(true)
     if (await evaluate('!!document.querySelector(`input[type=file]`)')) {
@@ -1183,8 +1335,12 @@ await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
     await uploadIAm(source)
     await iamDom(true)
     await select('.export-settings label:nth-of-type(2) select', 'image/png')
-    const initial = await downloadIAm(source, { format: 'png' }, 'iam-default')
+    const randomInitial = await downloadIAm(source, { format: 'png' }, 'iam-default')
+    assert.ok(INITIAL_STATEMENTS.map((value) => value.toUpperCase()).includes(randomInitial.verified.watermark.geometry.text[1].value))
     const fill = fillIAmStatement
+    // Preserve the original normalization/hash and geometry regression with explicit input.
+    await fill('STILL BLOOMING')
+    const initial = await downloadIAm(source, { format: 'png' }, 'iam-explicit-still-blooming')
     await fill('another statement')
     await fill('  still   blooming  ')
     assert.deepEqual(iamLastPreview.text.map((line) => line.value), ['I AM', 'STILL BLOOMING'])
@@ -1207,6 +1363,8 @@ await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
     const clear = await downloadIAm(source, { format: 'png' })
     await editIAm(IAM.backing, () => click(IAM.backing))
     assert.equal((await iamDom()).backing, true)
+    assert.equal((await iamDom()).backingOpacity, 50)
+    closeTo(iamLastPreview.backingAlpha, 0.5, 1 / 255, 'Default backing is 50%, not 18%')
     const backed = await downloadIAm(source, { format: 'png' }, 'iam-backing')
     assert.notEqual(backed.verified.hash, clear.verified.hash)
     await editIAm(IAM.backing, () => click(IAM.backing))
@@ -1245,6 +1403,50 @@ await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
     await downloadIAm(source, { format: 'png' }, 'iam-restored-statement')
     await snapshot('iam-editor-edited')
     await iamNetwork('I AM controls complete')
+  }, { reset: false })
+  await check('I AM all three route initializations, uppercase rendering and statement persistence', async () => {
+    const source = find('no-exif')
+    report.iAm.initializations ??= []
+    for (const [index, value] of [0, 0.5, 1 - Number.EPSILON].entries()) {
+      await click('.back-link')
+      await wait('!document.querySelector(`input[type=file]`)')
+      await health(`I AM fresh route branch ${index}`)
+      // Bound the override to SPA mounting only. Restore BEFORE any import, edit,
+      // export, probe creation or performance measurement; StrictMode may initialize twice.
+      await evaluate(`(()=>{if(window.__p05.initialRandom)throw new Error('Random override already active');const original=Math.random;window.__p05.initialRandom={original,value:${value},calls:0};Math.random=()=>{window.__p05.initialRandom.calls++;return window.__p05.initialRandom.value}})()`)
+      let randomCalls
+      try {
+        await click(iamLink)
+        await wait('document.querySelector(`h1`)?.textContent===`I AM SLOGAN` && !!document.querySelector(`.upload-placeholder`)')
+        randomCalls = await evaluate('window.__p05.initialRandom.calls')
+        assert.ok(randomCalls >= 1, 'Fresh route must request an initial random value')
+      } finally {
+        assert.equal(await evaluate('(()=>{const original=window.__p05.initialRandom.original;Math.random=original;delete window.__p05.initialRandom;return Math.random===original})()'), true)
+      }
+      await uploadIAm(source)
+      const initial = await iamDom(true)
+      assert.equal(initial.statement, INITIAL_STATEMENTS[index])
+      assert.deepEqual(iamLastPreview.text.map((line) => line.value), ['I AM', INITIAL_STATEMENTS[index].toUpperCase()])
+      await uploadIAm(find('solid'))
+      assert.equal((await iamDom()).statement, initial.statement, 'Replacement must not select a new default')
+      await editIAm(IAM.position, () => select(IAM.position, JSON.stringify('upper')))
+      await iamRange(IAM.scale, 'Home')
+      await editIAm(IAM.backing, () => click(IAM.backing))
+      await iamRange(IAM.backingOpacity, 'End')
+      await iamRange(IAM.backingOpacity, 'ArrowLeft')
+      assert.equal((await iamDom()).backingOpacity, 99, 'Opacity changes in actual 1% keyboard steps')
+      await iamRange(IAM.backingOpacity, 'End')
+      assert.equal((await iamDom()).statement, initial.statement, 'Geometry/backing redraw must not rerandomize')
+      await select('.export-settings label:nth-of-type(2) select', 'image/png')
+      await downloadIAm(find('solid'), { format: 'png' }, `iam-initial-branch-${index}`)
+      await fillIAmStatement(`my chosen words ${index}`)
+      const manual = (await iamDom()).statement
+      await uploadIAm(source)
+      assert.equal((await iamDom()).statement, manual, 'User text survives successful replacement')
+      report.iAm.initializations.push({ random: value, randomCalls, initial, manual, geometry: iamLastPreview })
+      await iamNetwork(`I AM initial branch ${index}`)
+    }
+    assert.equal(report.iAm.initializations.length, 3)
   }, { reset: false })
   await check('I AM landscape/portrait, EXIF 3/6/8, square, both formats at every scale, quality and release', async () => {
     // Re-enter via SPA to reset defaults without replacing the continuous probe identity.
@@ -1330,21 +1532,68 @@ await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
     assert.deepEqual([source.width, source.height], [4000, 4000])
     await uploadIAm(source)
     await iamDom(true)
-    for (const backing of [false, true]) {
-      if (backing) await editIAm(IAM.backing, () => click(IAM.backing))
-      for (const scale of [100, 75, 50, 25]) for (const format of ['png', 'jpeg']) {
-        await select('.export-settings label:nth-of-type(1) select', scale)
-        await select('.export-settings label:nth-of-type(2) select', `image/${format}`)
-        const result = await downloadIAm(source, { scale, format }, scale === 100 ? `iam-alpha-${backing ? 'backed' : 'clear'}-${format}` : undefined)
-        assert.equal(result.verified.alpha.mode, format === 'png' ? 'preserve' : 'black-composite')
-        if (format === 'png') {
-          assert.ok(result.verified.alpha.transparent > 0 && result.verified.alpha.translucent > 0 && result.verified.alpha.opaque > 0)
-          assert.ok(result.comparison.alpha)
-        } else assert.equal(result.comparison.alpha, null)
-        const interior = result.verified.transparentOrBacking
-        assert.ok(interior && interior.alphaMaxError <= 1.5)
+    // Keep the original centered clear/backed matrix. ADD upper placement so the
+    // right block crosses alpha=0 cells of the existing 4000x4000 source fixture.
+    await fillIAmStatement('STILL BLOOMING')
+    for (const position of ['center', 'upper']) {
+      if ((await iamDom()).position !== position) await editIAm(IAM.position, () => select(IAM.position, JSON.stringify(position)))
+      const clearResults = new Map()
+      const scenarios = [
+        { name: 'clear', backing: false, opacity: 50 },
+        { name: 'backed', backing: true, opacity: 50 },
+        ...(position === 'upper' ? [
+          { name: 'opacity-0', backing: true, opacity: 0 },
+          { name: 'opacity-100', backing: true, opacity: 100 },
+          { name: 'disabled', backing: false, opacity: 100 },
+        ] : []),
+      ]
+      for (const scenario of scenarios) {
+        if ((await iamDom()).backing !== scenario.backing) await editIAm(IAM.backing, () => click(IAM.backing))
+        if ((await iamDom()).backingOpacity !== scenario.opacity) await iamRange(IAM.backingOpacity, scenario.opacity === 0 ? 'Home' : 'End')
+        assert.equal((await iamDom()).backingOpacity, scenario.opacity)
+        const expectedAlpha = scenario.backing ? scenario.opacity / 100 : 0
+        closeTo(iamLastPreview.backingAlpha, expectedAlpha, 1 / 255, 'Preview alpha matches opacity/switch')
+        for (const scale of [100, 75, 50, 25]) for (const format of ['png', 'jpeg']) {
+          await select('.export-settings label:nth-of-type(1) select', scale)
+          await select('.export-settings label:nth-of-type(2) select', `image/${format}`)
+          const name = `iam-alpha-${position === 'upper' ? 'upper-' : ''}${scenario.name}-${format}`
+          const retainForEquivalence = format === 'png' && expectedAlpha === 0
+          const result = await downloadIAm(source, { scale, format }, scale === 100 ? name : undefined, retainForEquivalence)
+          assert.equal(result.verified.alpha.mode, format === 'png' ? 'preserve' : 'black-composite')
+          if (format === 'png') {
+            assert.ok(result.verified.alpha.transparent > 0 && result.verified.alpha.translucent > 0 && result.verified.alpha.opaque > 0)
+            assert.ok(result.comparison.alpha)
+            if (position === 'upper') {
+              const actualAlpha = result.verified.transparentSource
+              assert.ok(actualAlpha.pixels >= 4, 'Alpha proof needs actual fully transparent source pixels inside the right block')
+              assert.equal(actualAlpha.minAlpha, Math.round(expectedAlpha * 255), 'PNG minimum alpha must be exactly 0/128/255 on transparent source')
+              assert.equal(actualAlpha.maxAlpha, Math.round(expectedAlpha * 255), 'PNG maximum alpha must be exactly 0/128/255 on transparent source')
+            }
+          } else assert.equal(result.comparison.alpha, null)
+          const hashKey = `${scale}-${format}`
+          if (scenario.name === 'clear') clearResults.set(hashKey, result)
+          else if (expectedAlpha === 0) {
+            const clear = clearResults.get(hashKey)
+            if (format === 'png') {
+              try {
+                // Only scaled I AM equivalence permits sparse one-level alpha rounding.
+                // The per-export transparent-source 0/128/255 assertions above remain exact.
+                result.clearEquivalence = await comparePngReadback(clear.downloadPath, result.downloadPath, {
+                  premultiplied: true, alphaMode: scale === 100 ? 'exact' : 'scaled-rounding',
+                })
+                await save() // Preserve both hashes and the bounded raw-pixel statistics.
+              } finally { await rm(result.downloadPath) }
+            } else assert.equal(result.verified.hash, clear.verified.hash, '0% and disabled backing must reproduce clear JPEG bytes exactly')
+          } else assert.notEqual(result.verified.hash, clearResults.get(hashKey).verified.hash, 'Positive opacity must change real pixels')
+          const interior = result.verified.transparentOrBacking
+          assert.ok(interior && interior.alphaMaxError <= 1.5)
+        }
       }
+      for (const result of clearResults.values()) if (result.downloadPath) await rm(result.downloadPath)
     }
+    await editIAm(IAM.position, () => select(IAM.position, JSON.stringify('center')))
+    await editIAm(IAM.backing, () => click(IAM.backing))
+    assert.equal((await iamDom()).backingOpacity, 100, 'Re-enabling preserves opacity')
     await fillIAmStatement('')
     for (const format of ['png', 'jpeg']) {
       await select('.export-settings label:nth-of-type(2) select', `image/${format}`)
@@ -1377,6 +1626,10 @@ await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
         await snapshot(`${prefix}gallery`, true)
         await action({ action: 'navigate', url: `${base}/editor/poetry-of-nature` })
         await snapshot(`${prefix}editor-empty`, true)
+        visualEnvironment = await evaluate(`(${installProbe.toString()})()`)
+        report.poetryVisualEnvironments ??= []
+        report.poetryVisualEnvironments.push({ narrow, ...visualEnvironment })
+        await restoreIAmViewport(narrow)
         const source = fixtures.find((fixture) => fixture.category === 'orientation' && fixture.orientation === 6)
         await action({ action: 'upload', selector: 'input[type=file]', files: [source.path] })
         await wait('document.querySelector(`#palette-status`)?.dataset.paletteStatus === `ready` && document.querySelector(`canvas`)?.dataset.paletteColors === document.querySelector(`#palette-status`)?.dataset.paletteColors')
@@ -1384,6 +1637,11 @@ await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
         assert.equal(await paletteMessage(), '已提取 5 个主色')
         assert.equal(await evaluate('document.querySelectorAll(`[role=alert]`).length'), 0)
         await snapshot(`${prefix}editor-loaded`, true)
+        await restoreIAmViewport(narrow)
+        await editPoetryExif(source, `${prefix}poetry-exif-edited`)
+        await snapshot(`${prefix}editor-exif-edited`, true)
+        assert.deepEqual(await probeRecords('runtimeErrors'), [])
+        visualEnvironment = null
       }
       await action({ action: 'navigate', url: `${base}/p08-missing` })
       await snapshot('not-found', true)
@@ -1410,6 +1668,22 @@ await test('P08 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
         await restoreIAmViewport(narrow)
         await downloadIAm(iamSource, {}, narrow ? 'iam-narrow-390' : 'iam-desktop')
         await snapshot(`${prefix}iam-editor-exported`, true)
+        await restoreIAmViewport(narrow)
+        await uploadIAm(find('alpha'))
+        await fillIAmStatement('STILL BLOOMING')
+        await editIAm(IAM.position, () => select(IAM.position, JSON.stringify('upper')))
+        await editIAm(IAM.backing, () => click(IAM.backing))
+        assert.equal((await iamDom()).backingOpacity, 50)
+        await snapshot(`${prefix}iam-backing-50`, true)
+        await restoreIAmViewport(narrow)
+        await iamRange(IAM.backingOpacity, 'Home')
+        await snapshot(`${prefix}iam-backing-0`, true)
+        await restoreIAmViewport(narrow)
+        await iamRange(IAM.backingOpacity, 'End')
+        await snapshot(`${prefix}iam-backing-100`, true)
+        await restoreIAmViewport(narrow)
+        await editIAm(IAM.backing, () => click(IAM.backing))
+        await snapshot(`${prefix}iam-backing-disabled`, true)
         await restoreIAmViewport(narrow)
         assert.equal(await evaluate('innerWidth'), narrow ? 390 : 1440)
         assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true)

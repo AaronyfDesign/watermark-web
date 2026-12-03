@@ -37,6 +37,30 @@ describe('style selection and routes', () => {
     expect(document.title).toBe('风格选择 · Watermark')
   })
 
+  it('uses the shared square cover for every gallery card without adding copy or focus targets', () => {
+    renderApp()
+    const list = screen.getByRole('list', { name: '可选水印风格' })
+    const cards = within(list).getAllByRole('article')
+    expect(cards).toHaveLength(styleRegistry.styles.length)
+
+    for (const style of styleRegistry.styles) {
+      const link = within(list).getByRole('link', { name: `使用此风格：${style.name}` })
+      const cover = within(link).getByRole('figure')
+      const image = within(cover).getByRole('img', { name: style.thumbnailAlt })
+      expect(cover).toHaveClass('style-cover', 'style-visual')
+      expect(image.parentElement).toHaveClass('style-cover-frame')
+      expect(image).toHaveClass('style-sample')
+      expect(image).toHaveAttribute('src', style.thumbnail)
+      if (style.thumbnailDimensions) {
+        expect(image).toHaveAttribute('width', String(style.thumbnailDimensions.width))
+        expect(image).toHaveAttribute('height', String(style.thumbnailDimensions.height))
+      }
+      expect(cover).toHaveTextContent(/^$/)
+      expect(cover.querySelector('figcaption, a, button, [tabindex]')).toBeNull()
+    }
+    expect(collectUiMicrocopyViolations(document, uiMicrocopyRules)).toEqual([])
+  })
+
   it('lists both production styles and opens I AM through its own CTA without changing Poetry', async () => {
     const user = userEvent.setup()
     const router = renderApp()

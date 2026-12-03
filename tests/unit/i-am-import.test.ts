@@ -2,6 +2,9 @@ import { Blob as NodeBlob, File as NodeFile } from 'node:buffer'
 import { parse } from 'exifr'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decodePreview } from '../../src/lib/image/decode'
+import { createIAmInitialContent } from '../../src/styles/i-am-slogan/content'
+import { iAmSloganStyle } from '../../src/styles/i-am-slogan/definition'
+import { editorReducer, initialEditorState } from '../../src/state/editor'
 import { EXIF_OPTIONS, ORIENTATION_OPTIONS, formatExif, readExif, readOrientation } from '../../src/lib/image/exif'
 import { encodeSyntheticImage, SYNTHETIC_ORIENTATIONS } from '../fixtures/synthetic-images'
 
@@ -132,6 +135,31 @@ describe('P08 preview decoding preserves native ownership and fallback', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledOnce()
     expect(readExif).not.toHaveBeenCalled()
     expect(formatExif).not.toHaveBeenCalled()
+  })
+
+  it('keeps initialized and user-entered session text through real orientation-only imports without rerolling', async () => {
+    const random = vi.fn(() => 0.99)
+    let state = initialEditorState(createIAmInitialContent(random), iAmSloganStyle.fields)
+    vi.mocked(parse).mockResolvedValueOnce({ Orientation: 6, Make: 'must not display' }).mockResolvedValueOnce({ Orientation: 6, Make: 'must not display' })
+    const first = await decodePreview(file(), new AbortController().signal, 'orientation-only')
+    const second = await decodePreview(file(), new AbortController().signal, 'orientation-only')
+    try {
+      state = editorReducer(state, { type: 'loaded', requestId: 0, photo: first, defaults: iAmSloganStyle.defaultContent })
+      expect(state.content.statement).toBe('whatever it takes')
+      state = editorReducer(state, { type: 'edit', key: 'statement', value: '我的宣言 café 🌱', commit: true })
+      state = editorReducer(state, { type: 'loaded', requestId: 0, photo: second, defaults: iAmSloganStyle.defaultContent })
+      expect(state.content).toEqual({ ...iAmSloganStyle.defaultContent, statement: '我的宣言 CAFé 🌱' })
+      expect(state.photo).toBe(second)
+      expect(random).toHaveBeenCalledOnce()
+      expect(readExif).not.toHaveBeenCalled()
+      expect(formatExif).not.toHaveBeenCalled()
+      expect((first.bitmap as ImageBitmap).close).not.toHaveBeenCalled()
+      expect((second.bitmap as ImageBitmap).close).not.toHaveBeenCalled()
+    } finally {
+      first.release(); second.release()
+    }
+    expect((first.bitmap as ImageBitmap).close).toHaveBeenCalledOnce()
+    expect((second.bitmap as ImageBitmap).close).toHaveBeenCalledOnce()
   })
 
   it('aborts after metadata parsing before allocating a URL or decoder', async () => {

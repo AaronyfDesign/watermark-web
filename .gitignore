@@ -28,6 +28,7 @@ coverage/
 *.cr2
 *.dng
 !/src/styles/poetry-of-nature/cover.webp
+!/src/styles/i-am-slogan/cover.webp
 
 # Fixtures are reproducible TypeScript generators, not checked-in image binaries.
 /tests/fixtures/*

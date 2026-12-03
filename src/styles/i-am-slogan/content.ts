@@ -19,6 +19,15 @@ export function normalizeStatement(value: string): string {
   return text.slice(0, end).trimEnd()
 }
 
+export const INITIAL_STATEMENTS = ['SLOGAN', 'DEFAULT', 'whatever it takes'] as const
+
 export const iAmSloganDefaultContent = Object.freeze({
-  statement: 'STILL BLOOMING', position: 'center', watermarkScale: 100, backing: false,
+  statement: INITIAL_STATEMENTS[0], position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50,
 })
+
+/** Called only when a new editor session is initialized, never by imports or drawing. */
+export function createIAmInitialContent(random: () => number = Math.random) {
+  const value = random()
+  const index = Number.isFinite(value) ? Math.min(INITIAL_STATEMENTS.length - 1, Math.max(0, Math.floor(value * INITIAL_STATEMENTS.length))) : 0
+  return { ...iAmSloganDefaultContent, statement: INITIAL_STATEMENTS[index]! }
+}

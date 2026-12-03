@@ -13,6 +13,7 @@ export type FieldDefinition = BaseFieldDefinition &
         readonly placeholder?: string
         readonly maxLength: number
         readonly normalize?: (value: string) => string
+        readonly preserveOnPhotoChange?: boolean
       }
     | {
         readonly type: 'select'
@@ -27,6 +28,7 @@ export type FieldDefinition = BaseFieldDefinition &
         readonly max: number
         readonly step: number
         readonly unit?: string
+        readonly enabledBy?: string
       }
     | { readonly type: 'toggle' }
   )
@@ -89,6 +91,7 @@ export interface WatermarkStyleDefinition {
   readonly thumbnailDimensions?: { readonly width: number; readonly height: number }
   readonly thumbnailAlt: string
   readonly defaultContent: StyleContent
+  readonly createInitialContent?: (random?: () => number) => StyleContent
   readonly fields: readonly FieldDefinition[]
   readonly renderingStatus: 'planned' | 'available'
   readonly metadataMode?: 'exif' | 'orientation-only'

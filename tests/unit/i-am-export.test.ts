@@ -7,6 +7,7 @@ import { renderExport } from '../../src/lib/image/export'
 import type { ExportFormat, ExportRequest } from '../../src/lib/image/export'
 import { renderPreview } from '../../src/lib/image/preview'
 import { iAmSloganStyle } from '../../src/styles/i-am-slogan/definition'
+import { createIAmInitialContent } from '../../src/styles/i-am-slogan/content'
 import { renderIAmSlogan } from '../../src/styles/i-am-slogan/render'
 import type { StyleContent } from '../../src/styles/types'
 import { decodeSyntheticPixels, encodeSyntheticImage, SYNTHETIC_COLORS, SYNTHETIC_PRIVATE_MARKER } from '../fixtures/synthetic-images'
@@ -181,8 +182,8 @@ function deferred<T>() {
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
   return { promise, resolve, reject }
 }
-function guardedContent(statement = 'still blooming', extra: StyleContent = {}): StyleContent {
-  const content = { statement, position: 'center', watermarkScale: 100, backing: false, ...extra }
+function guardedContent(statement = 'SLOGAN', extra: StyleContent = {}): StyleContent {
+  const content = { statement, position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50, ...extra }
   for (const key of ['photographedAt', 'equipment', 'focalLength', 'aperture', 'shutterSpeed', 'iso', 'gps', 'latitude', 'longitude', 'paletteCount']) {
     Object.defineProperty(content, key, { get: () => { throw new Error(`Unexpected metadata read: ${key}`) } })
   }
@@ -309,7 +310,7 @@ describe.each(['offscreen', 'html-canvas'] as const)('real I AM pipelines via %s
     expect(context.drawImage).toHaveBeenCalledExactlyOnceWith(bitmaps[0], 0, 0, w, h)
     expect(context.clearRect).toHaveBeenCalledExactlyOnceWith(0, 0, w, h)
     expect(context.getImageData).toHaveBeenCalledExactlyOnceWith(w - 1, h - 1, 1, 1)
-    expect(context.operations.filter(({ kind }) => kind === 'text').map(({ args }) => args[0])).toEqual(['I AM', 'STILL BLOOMING'])
+    expect(context.operations.filter(({ kind }) => kind === 'text').map(({ args }) => args[0])).toEqual(['I AM', 'SLOGAN'])
     expect(context.save).toHaveBeenCalledOnce()
     expect(context.restore).toHaveBeenCalledOnce()
     expect(encoded).toEqual([{ type: format, quality: format === 'image/jpeg' ? 0.92 : undefined, width: w, height: h }])
@@ -340,6 +341,9 @@ describe.each(['offscreen', 'html-canvas'] as const)('real I AM pipelines via %s
     { statement: '  ', position: 'center', watermarkScale: 150, backing: true, expected: '' },
     { statement: '山 e\u0301 👩‍💻', position: 'lower', watermarkScale: 150, backing: true, expected: '山 E\u0301 👩‍💻' },
     { statement: 'w'.repeat(120), position: 'center', watermarkScale: 100, backing: false, expected: 'W'.repeat(120) },
+    ...[false, true].flatMap((backing) => [0, 50, 100].map((backingOpacity) => ({
+      statement: 'go', position: 'center', watermarkScale: 100, backing, backingOpacity, expected: 'GO',
+    }))),
   ])('uses the same live renderer and commands for matching preview/export pixels: $position / $expected', async ({ expected, ...content }) => {
     expect(iAmSloganStyle.render).toBe(renderIAmSlogan)
     const renderer = vi.spyOn(iAmSloganStyle, 'render')
@@ -368,8 +372,34 @@ describe.each(['offscreen', 'html-canvas'] as const)('real I AM pipelines via %s
     // (photo, clear, fills, stroke, fonts, spacing, text and coordinates) must match.
     expect(exported.operations.slice(exported.operations.findIndex(({ kind }) => kind === 'clear'))).toEqual(preview.operations)
     expect(preview.operations.filter(({ kind }) => kind === 'text').map(({ args }) => args[0])).toEqual(expected ? ['I AM', expected] : ['I AM'])
+    const opacity = content.backing && expected ? Number(values.backingOpacity) / 100 : 0
+    const backingColors = preview.operations.filter(({ kind, color }) => kind === 'fill' && color?.startsWith('rgba(')).map(({ color }) => color)
+    expect(backingColors).toEqual(opacity > 0 ? [`rgba(0, 0, 0, ${opacity})`] : [])
     expect(previewBitmaps[0]!.data).toEqual(originalPreview)
     expect(result.layout.canvas).toEqual({ width: 48, height: 32 })
+  })
+
+  it('passes a single initialized session unchanged through repeated preview and original-sized export', async () => {
+    const random = vi.fn(() => 0.99)
+    const content = Object.freeze(createIAmInitialContent(random))
+    const initializer = vi.fn(() => { throw new Error('Rendering must not initialize content') })
+    const style = { ...iAmSloganStyle, createInitialContent: initializer }
+    const file = await sourceFile()
+    const photo = await loadedPhoto(file)
+    const renderer = vi.spyOn(style, 'render')
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await renderPreview(photo, style, content, new AbortController().signal, palette, target)
+    }
+    const result = await renderExport({ ...requestFor(file), style, content }, new AbortController().signal)
+    expect(result.layout.canvas).toEqual({ width: 96, height: 64 })
+    expect(renderer).toHaveBeenCalledTimes(3)
+    for (const [request] of renderer.mock.calls) {
+      expect(request.content).toBe(content)
+      expect(contextFor(request.context.canvas).operations.filter(({ kind }) => kind === 'text').map(({ args }) => args[0])).toEqual(['I AM', 'WHATEVER IT TAKES'])
+    }
+    expect(content.statement).toBe('whatever it takes')
+    expect(random).toHaveBeenCalledOnce()
+    expect(initializer).not.toHaveBeenCalled()
   })
 
   it('recomputes a 100% original-sized band rather than enlarging the preview raster', async () => {

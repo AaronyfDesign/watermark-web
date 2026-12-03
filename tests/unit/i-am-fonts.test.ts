@@ -8,7 +8,7 @@ import type { FontResources, WatermarkRenderer, WatermarkStyleDefinition } from 
 import { testStyle } from '../fixtures/test-style'
 
 vi.mock('../../src/lib/image/decode', () => ({ decodeOriginal: vi.fn() }))
-const content = Object.freeze({ statement: 'STILL BLOOMING' })
+const content = Object.freeze({ statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50 })
 const palette: readonly string[] = Object.freeze([])
 const photo: LoadedPhoto = {
   file: new File([], 'slogan.jpg'), bitmap: {} as ImageBitmap,
@@ -27,7 +27,7 @@ function deferred() {
 }
 function definition(ready: Promise<void>) {
   const fonts: FontResources = { family: '"Helvetica Neue", "PingFang SC", sans-serif', lightWeight: 300, regularWeight: 400, ready }
-  const style = { ...testStyle, renderingStatus: 'available', fonts: vi.fn(() => fonts), render: vi.fn<WatermarkRenderer>().mockResolvedValue(undefined) } satisfies WatermarkStyleDefinition
+  const style = { ...testStyle, createInitialContent: vi.fn(() => { throw new Error('Font work must not initialize content') }), renderingStatus: 'available', fonts: vi.fn(() => fonts), render: vi.fn<WatermarkRenderer>().mockResolvedValue(undefined) } satisfies WatermarkStyleDefinition
   return { style, fonts }
 }
 function start(path: 'preview' | 'export', style: WatermarkStyleDefinition, signal: AbortSignal) {
@@ -76,6 +76,7 @@ describe('P08 style-owned preview/export fonts', () => {
     ready.resolve()
     await Promise.all([preview, exported])
     expect(style.render).toHaveBeenCalledTimes(2)
+    expect(style.createInitialContent).not.toHaveBeenCalled()
     for (const [request] of style.render.mock.calls) {
       expect(request.fonts).toBe(fonts)
       expect(request.content).toBe(content)

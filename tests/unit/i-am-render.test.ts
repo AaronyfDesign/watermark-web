@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { iAmSloganStyle } from '../../src/styles/i-am-slogan/definition'
+import { createIAmInitialContent } from '../../src/styles/i-am-slogan/content'
 import { computeIAmSloganLayout, computeSloganBand } from '../../src/styles/i-am-slogan/layout'
 import type { SloganBand, SloganMeasurer, SloganLine } from '../../src/styles/i-am-slogan/layout'
 import { renderIAmSlogan } from '../../src/styles/i-am-slogan/render'
@@ -29,7 +30,7 @@ const measure: SloganMeasurer = (text, size, _weight, spacing) => ({
   left: -size * 0.1, ascent: size * 0.8, descent: size * 0.2,
 })
 const contentFor = (statement: string, extra: StyleContent = {}): StyleContent => Object.freeze({
-  statement, position: 'center', watermarkScale: 100, backing: false, ...extra,
+  statement, position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50, ...extra,
 })
 
 function expectTextInside(line: SloganLine, box: Rectangle, padding: number) {
@@ -103,6 +104,7 @@ describe('I AM independent target-pixel geometry', () => {
             const band = computeSloganBand(width, height, content, measure)
             expectBand(band, width, height, fraction, expected)
             expect(band.backing).toBe(backing)
+            expect(band.backingOpacity).toBe(backing ? 0.5 : 0)
             expect(content).toEqual(snapshot)
             expect(computeSloganBand(width, height, content, measure)).toEqual(band)
           }
@@ -148,9 +150,9 @@ describe('I AM independent target-pixel geometry', () => {
     expect(band.right!.width).toBeCloseTo(quantized('W'.repeat(120), band.statement!.fontSize, 400, band.statement!.spacing).width + 2 * band.padding)
   })
 
-  it('changes only the vertical position or backing flag for those controls', () => {
+  it('changes only the vertical position or backing properties for those controls', () => {
     const base = computeSloganBand(1200, 800, contentFor('GO'), measure)
-    expect(computeSloganBand(1200, 800, contentFor('GO', { backing: true }), measure)).toEqual({ ...base, backing: true })
+    expect(computeSloganBand(1200, 800, contentFor('GO', { backing: true }), measure)).toEqual({ ...base, backing: true, backingOpacity: 0.5 })
     for (const { position, fraction } of positions) {
       const band = computeSloganBand(1200, 800, contentFor('GO', { position }), measure)
       const dy = 800 * (fraction - 0.5)
@@ -162,6 +164,29 @@ describe('I AM independent target-pixel geometry', () => {
         statement: { ...base.statement!, baseline: expect.closeTo(base.statement!.baseline + dy, 7) },
       })
     }
+  })
+
+  it.each([
+    { value: -1, alpha: 0 }, { value: 0, alpha: 0 }, { value: 1, alpha: 0.01 },
+    { value: 50, alpha: 0.5 }, { value: 99, alpha: 0.99 }, { value: 100, alpha: 1 }, { value: 101, alpha: 1 },
+    { value: NaN, alpha: 0.5 }, { value: Infinity, alpha: 0.5 }, { value: -Infinity, alpha: 0.5 },
+    { value: '100', alpha: 0.5 }, { value: true, alpha: 0.5 }, { value: false, alpha: 0.5 },
+  ])('clamps/falls back opacity $value to $alpha without changing geometry and always disables it when off', ({ value, alpha }) => {
+    const base = computeSloganBand(1200, 800, contentFor('GO'), measure)
+    for (const backing of [false, true]) {
+      const content = contentFor('GO', { backing, backingOpacity: value })
+      expect(computeSloganBand(1200, 800, content, measure)).toEqual({ ...base, backing, backingOpacity: backing ? alpha : 0 })
+      expect(content.backingOpacity).toBe(value)
+    }
+  })
+
+  it('defaults missing opacity to 50% only for the boolean true backing flag', () => {
+    const base = computeSloganBand(1200, 800, contentFor('GO'), measure)
+    expect(computeSloganBand(1200, 800, { statement: 'GO', backing: true }, measure)).toEqual({ ...base, backing: true, backingOpacity: 0.5 })
+    for (const backing of ['true', 1, false]) {
+      expect(computeSloganBand(1200, 800, { statement: 'GO', backing, backingOpacity: 100 }, measure)).toEqual(base)
+    }
+    expect(computeSloganBand(1200, 800, {}, measure).statement?.value).toBe('SLOGAN')
   })
 
   it.each([0, -1, 1.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1])('rejects invalid dimensions %s before measuring', (invalid) => {
@@ -264,7 +289,7 @@ function expectRestored(recorder: ReturnType<typeof createRecorder>) {
   expect(recorder.stack).toEqual([])
 }
 
-function expectPaintedBand(recorder: ReturnType<typeof createRecorder>, width: number, height: number, expected: string, fraction = 0.5, backing = false) {
+function expectPaintedBand(recorder: ReturnType<typeof createRecorder>, width: number, height: number, expected: string, fraction = 0.5, backingOpacity = 0) {
   const left = recorder.fills[0]!
   expect(left.state.fillStyle).toBe('#FFE000')
   expect(left.y + left.height / 2).toBeCloseTo(height * fraction)
@@ -290,12 +315,15 @@ function expectPaintedBand(recorder: ReturnType<typeof createRecorder>, width: n
       expect(text.top).toBeGreaterThanOrEqual(right.y - EPSILON)
       expect(text.bottom).toBeLessThanOrEqual(right.y + right.height + EPSILON)
     }
-    if (backing) {
+    if (backingOpacity > 0) {
       const backingRect = recorder.fills[1]!
       const black = /^rgba\(0,\s*0,\s*0,\s*([\d.]+)\)$/u.exec(backingRect.state.fillStyle)
       expect(black).not.toBeNull()
       expect(Number(black![1])).toBeGreaterThan(0)
-      expect(Number(black![1])).toBeLessThan(1)
+      expect(Number(black![1])).toBeLessThanOrEqual(1)
+      expect(Number(black![1])).toBe(backingOpacity)
+      expect(backingRect.state.fillStyle).toBe(`rgba(0, 0, 0, ${backingOpacity})`)
+      expect(backingRect.state.globalAlpha).toBe(1)
       expect(backingRect.x).toBeGreaterThanOrEqual(right.x + border - EPSILON)
       expect(backingRect.y).toBeGreaterThanOrEqual(right.y + border - EPSILON)
       expect(backingRect.x + backingRect.width).toBeLessThanOrEqual(right.x + right.width - border + EPSILON)
@@ -307,7 +335,7 @@ function expectPaintedBand(recorder: ReturnType<typeof createRecorder>, width: n
     expect(recorder.strokes).toEqual([])
     expect(recorder.texts).toHaveLength(1)
   }
-  expect(recorder.fills).toHaveLength(backing && expected ? 2 : 1)
+  expect(recorder.fills).toHaveLength(backingOpacity > 0 && expected ? 2 : 1)
   expect(left.x + totalWidth / 2).toBeCloseTo(width / 2)
   expect(totalWidth).toBeLessThanOrEqual(width * 0.86 + EPSILON)
   const prefix = recorder.texts[0]!
@@ -351,7 +379,7 @@ describe('I AM local shared renderer', () => {
         for (const backing of [false, true]) {
           const { request, recorder } = createRequest(1200, 800, nativeTracking, contentFor('GO', { position, watermarkScale, backing }))
           await renderIAmSlogan(request)
-          expectPaintedBand(recorder, 1200, 800, 'GO', fraction, backing)
+          expectPaintedBand(recorder, 1200, 800, 'GO', fraction, backing ? 0.5 : 0)
           expect(recorder.fills[0]!.height).toBeCloseTo(800 * 0.105 * watermarkScale / 100)
           results.push(recorder)
         }
@@ -359,6 +387,25 @@ describe('I AM local shared renderer', () => {
         expect(results[0]!.strokes).toEqual(results[1]!.strokes)
         expect(results[0]!.fills[0]).toEqual(results[1]!.fills[0])
       }
+    })
+
+    it.each([0, 50, 100])('paints black backing at exactly the requested percentage %s, never when switched off or with an empty statement', async (backingOpacity) => {
+      const results = []
+      for (const backing of [false, true]) {
+        for (const statement of ['GO', '']) {
+          const { request, recorder, bitmap } = createRequest(1200, 800, nativeTracking, contentFor(statement, { backing, backingOpacity }))
+          await renderIAmSlogan(request)
+          expectPaintedBand(recorder, 1200, 800, statement, 0.5, backing ? backingOpacity / 100 : 0)
+          expect(recorder.methods.drawImage).toHaveBeenCalledExactlyOnceWith(bitmap, 0, 0, 1200, 800)
+          expect(recorder.images[0]!.state.globalAlpha).toBe(1)
+          expectRestored(recorder)
+          expect(bitmap.close).not.toHaveBeenCalled()
+          if (statement) results.push(recorder)
+        }
+      }
+      expect(results[0]!.texts).toEqual(results[1]!.texts)
+      expect(results[0]!.strokes).toEqual(results[1]!.strokes)
+      expect(results[0]!.fills[0]).toEqual(results[1]!.fills[0])
     })
 
     it('keeps the prefix immutable and never reads EXIF, palette, unrelated fields or remote services', async () => {
@@ -386,6 +433,22 @@ describe('I AM local shared renderer', () => {
       expect(guarded.content.prefix).toBe('FORGED')
       expectRestored(recorder)
     })
+  })
+
+  it.each([[0, 'SLOGAN'], [0.5, 'DEFAULT'], [0.99, 'WHATEVER IT TAKES']] as const)('normalizes initialized candidate %s on repeated renders without drawing more random values', async (value, expected) => {
+    const random = vi.fn(() => value)
+    const content = createIAmInitialContent(random)
+    const snapshot = { ...content }
+    const globalRandom = vi.spyOn(Math, 'random')
+    for (const [width, height] of [[1200, 800], [6001, 4001]]) {
+      const { request, recorder } = createRequest(width, height, true, content)
+      await renderIAmSlogan(request)
+      expectPaintedBand(recorder, width!, height!, expected)
+      expectRestored(recorder)
+    }
+    expect(content).toEqual(snapshot)
+    expect(random).toHaveBeenCalledOnce()
+    expect(globalRandom).not.toHaveBeenCalled()
   })
 
   it('uses native tracking once per line and keeps the prefix untracked', async () => {

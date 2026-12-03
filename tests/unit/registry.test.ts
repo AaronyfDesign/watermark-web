@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { createIAmInitialContent } from '../../src/styles/i-am-slogan/content'
 import { createStyleRegistry, getStyleEditorPath, styleRegistry } from '../../src/styles/registry'
 import { poetryOfNatureStyle } from '../../src/styles/poetry-of-nature/definition'
 import { iAmSloganStyle } from '../../src/styles/i-am-slogan/definition'
@@ -16,23 +17,26 @@ describe('style registry', () => {
     expect(getStyleEditorPath(poetryOfNatureStyle)).toBe('/editor/poetry-of-nature')
   })
 
-  it('registers I AM with exactly four editable fields and no prefix, EXIF or palette content', () => {
+  it('registers I AM with exactly five declared controls and no prefix, EXIF or palette content', () => {
     const style = styleRegistry.getById('i-am-slogan')!
     expect(style).toBeDefined()
     expect(style.name).toBe('I AM SLOGAN')
     expect(style.renderingStatus).toBe('available')
     expect(style.metadataMode).toBe('orientation-only')
-    expect(style.defaultContent).toEqual({ statement: 'STILL BLOOMING', position: 'center', watermarkScale: 100, backing: false })
+    expect(style.defaultContent).toEqual({ statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50 })
     expect(style.fields.map(({ key, type }) => ({ key, type }))).toEqual([
       { key: 'statement', type: 'text' }, { key: 'position', type: 'select' },
       { key: 'watermarkScale', type: 'range' }, { key: 'backing', type: 'toggle' },
+      { key: 'backingOpacity', type: 'range' },
     ])
     expect(Object.keys(style.defaultContent)).toEqual(style.fields.map(({ key }) => key))
-    expect(style.fields.find(({ key }) => key === 'statement')).toMatchObject({ maxLength: 120, normalize: expect.any(Function) })
+    expect(style.fields.find(({ key }) => key === 'statement')).toMatchObject({ maxLength: 120, normalize: expect.any(Function), preserveOnPhotoChange: true })
     expect(style.fields.find(({ key }) => key === 'position')).toMatchObject({ options: [
       { label: '上部', value: 'upper' }, { label: '居中', value: 'center' }, { label: '下部', value: 'lower' },
     ] })
     expect(style.fields.find(({ key }) => key === 'watermarkScale')).toMatchObject({ min: 50, max: 150, step: 1 })
+    expect(style.fields.find(({ key }) => key === 'backingOpacity')).toMatchObject({ min: 0, max: 100, step: 1, unit: '%', enabledBy: 'backing' })
+    expect(style.createInitialContent).toBe(createIAmInitialContent)
     for (const key of ['prefix', 'title', ...EXIF_MANAGED_FIELDS, 'paletteCount', 'gps', 'latitude', 'longitude']) {
       expect(style.defaultContent).not.toHaveProperty(key)
       expect(style.fields.some((field) => field.key === key)).toBe(false)
@@ -53,6 +57,24 @@ describe('style registry', () => {
       expect(Object.isFrozen(position.options)).toBe(true)
       for (const option of position.options) expect(Object.isFrozen(option)).toBe(true)
     }
+  })
+
+  it('retains the initializer without drawing random content while registering or looking up styles', () => {
+    const createInitialContent = vi.fn(createIAmInitialContent)
+    const random = vi.fn(() => 0.99)
+    const registry = createStyleRegistry([{ ...iAmSloganStyle, createInitialContent }])
+    const registered = registry.getById('i-am-slogan')!
+    expect(registered.createInitialContent).toBe(createInitialContent)
+    expect(createInitialContent).not.toHaveBeenCalled()
+    expect(registered.defaultContent.statement).toBe('SLOGAN')
+    expect(registered.createInitialContent!(random)).toEqual({ ...registered.defaultContent, statement: 'whatever it takes' })
+    expect(random).toHaveBeenCalledOnce()
+    expect(createInitialContent).toHaveBeenCalledExactlyOnceWith(random)
+    expect(registered.defaultContent.statement).toBe('SLOGAN')
+    expect(registry.getById('i-am-slogan')).toBe(registered)
+    expect(createInitialContent).toHaveBeenCalledOnce()
+    expect(styleRegistry.getById('poetry-of-nature')).not.toHaveProperty('createInitialContent')
+    expect(poetryOfNatureStyle.fields.find(({ key }) => key === 'title')).not.toHaveProperty('preserveOnPhotoChange')
   })
 
   it('adds an independent style without mutating the production registry', () => {
@@ -117,7 +139,7 @@ describe('style registry', () => {
     expect(createStyleRegistry([]).styles).toEqual([])
   })
 
-  it('has exactly the title, six readonly EXIF fields and palette count, without location metadata', () => {
+  it('has exactly the title, six EXIF-prefilled text fields and palette count, without location metadata', () => {
     expect(poetryOfNatureStyle.fields.map(({ key }) => key)).toEqual([
       'title', 'photographedAt', 'equipment', 'focalLength', 'aperture', 'shutterSpeed', 'iso', 'paletteCount',
     ])

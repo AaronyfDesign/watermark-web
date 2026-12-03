@@ -32,6 +32,10 @@ const exifValues = Object.freeze({
   focalLength: '61mm', aperture: 'f/5.0', shutterSpeed: '1/50', iso: 'ISO5000',
 })
 const emptyExif = { photographedAt: '', equipment: '', focalLength: '', aperture: '', shutterSpeed: '', iso: '' }
+const editedExif = Object.freeze({
+  photographedAt: '2026.11.30 18:20:45', equipment: 'Canon EOS R5',
+  focalLength: '35mm', aperture: 'f/2.8', shutterSpeed: '1/125', iso: 'ISO400',
+})
 const exifLabels = { photographedAt: '拍摄时间', equipment: '器材名称', focalLength: '焦距', aperture: '光圈', shutterSpeed: '快门', iso: 'ISO' }
 
 function expectExifInputs(values: typeof emptyExif) {
@@ -40,7 +44,8 @@ function expectExifInputs(values: typeof emptyExif) {
     expect(input).toHaveAttribute('id', `editor-text-${key}`)
     expect(input.closest('label')).toHaveAttribute('for', input.id)
     expect(input).toHaveValue(values[key])
-    expect(input.readOnly).toBe(true)
+    expect(input.readOnly).toBe(false)
+    expect(input).not.toHaveAttribute('readonly')
     expect(input).toBeEnabled()
     expect(input).not.toHaveAttribute('aria-describedby')
     expect(input).not.toHaveAccessibleDescription()
@@ -48,14 +53,18 @@ function expectExifInputs(values: typeof emptyExif) {
     expect(input).toHaveAttribute('placeholder', '未记录')
   }
 }
-async function rejectExifEdits(user: ReturnType<typeof userEvent.setup>, values: typeof emptyExif) {
+async function editExifInputs(user: ReturnType<typeof userEvent.setup>, values: typeof emptyExif) {
   for (const key of EXIF_MANAGED_FIELDS) {
     const input = screen.getByRole('textbox', { name: exifLabels[key] }) as HTMLInputElement
-    fireEvent.change(input, { target: { value: `forged ${key}` } })
-    expect(input).toHaveValue(values[key])
-    const typing = user.type(input, 'forged')
+    const clearing = user.clear(input)
     await vi.advanceTimersByTimeAsync(0)
-    await typing
+    await clearing
+    expect(input).toHaveValue('')
+    if (values[key]) {
+      const typing = user.type(input, values[key])
+      await vi.advanceTimersByTimeAsync(0)
+      await typing
+    }
     expect(input).toHaveValue(values[key])
     expect(input).toHaveFocus()
     input.select()
@@ -257,11 +266,17 @@ describe('real editor wiring and scheduled previews', () => {
     expect(extractPhotoPalette).toHaveBeenCalledOnce()
   })
 
-  it('uploads six readonly EXIF values, edits only the title, exports the same content and releases replacement resources', async () => {
-    const metadata = formatExif({ DateTimeOriginal: '2026:12:02 09:30:05', Make: 'NIKON CORPORATION', Model: 'NIKON Z 8', FocalLength: 61, FNumber: 5, ExposureTime: 0.02, ISO: 5000 })
+  it.each([false, true])('autofills and edits all six EXIF fields and the title, shares preview/export content and releases replacement resources (new EXIF present: %s)', async (replacementHasExif) => {
+    const metadata = Object.freeze(formatExif({ DateTimeOriginal: '2026:12:02 09:30:05', Make: 'NIKON CORPORATION', Model: 'NIKON Z 8', FocalLength: 61, FNumber: 5, ExposureTime: 0.02, ISO: 5000 }))
     expect(metadata).toEqual(exifValues)
     const first = { ...photo(), metadata }
-    const second = { ...photo('two.jpg'), metadata: { title: 'EXIF must not replace the default title' } }
+    const replacementExif = { photographedAt: '2025.01.02 03:04:05', equipment: 'FUJIFILM X-T5', focalLength: '23mm', aperture: 'f/4.0', shutterSpeed: '1/250', iso: 'ISO800' }
+    const second = { ...photo('two.jpg'), metadata: Object.freeze({
+      ...(replacementHasExif ? formatExif({ DateTimeOriginal: '2025:01:02 03:04:05', Make: 'FUJIFILM', Model: 'X-T5', FocalLength: 23, FNumber: 4, ExposureTime: 1 / 250, ISO: 800 }) : {}),
+      title: 'EXIF must not replace the default title',
+    }) }
+    const replacementValues = replacementHasExif ? replacementExif : emptyExif
+    expect(second.metadata).toEqual({ ...(replacementHasExif ? replacementExif : {}), title: 'EXIF must not replace the default title' })
     vi.mocked(decodePreview).mockResolvedValueOnce(first).mockResolvedValueOnce(second)
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     const view = render(<MemoryRouter><EditorPage style={style} /></MemoryRouter>)
@@ -278,8 +293,12 @@ describe('real editor wiring and scheduled previews', () => {
     const originalContent = vi.mocked(renderPreview).mock.calls[0]![2]
     expect(originalContent).toEqual({ ...style.defaultContent, ...exifValues })
     expectExifInputs(exifValues)
-    await rejectExifEdits(user, exifValues)
-    expect(frames.size).toBe(0)
+    await editExifInputs(user, editedExif)
+    expectExifInputs(editedExif)
+    expect(originalContent).toEqual({ ...style.defaultContent, ...exifValues })
+    expect(first.metadata).toBe(metadata)
+    expect(metadata).toEqual(exifValues)
+    expect(frames.size).toBe(1)
     expect(renderPreview).toHaveBeenCalledOnce()
     expect(oldCanvas).toHaveAttribute('data-revision', oldRevision)
     expect(oldCanvas).toHaveAttribute('data-render-sequence', String(oldSequence))
@@ -307,12 +326,13 @@ describe('real editor wiring and scheduled previews', () => {
     expect(vi.mocked(renderPreview).mock.calls[1]![0]).toBe(first)
     const editedContent = vi.mocked(renderPreview).mock.calls[1]![2]
     expect(editedContent).not.toBe(originalContent)
-    expect(editedContent).toEqual({ ...style.defaultContent, ...exifValues, title: 'Poetry of winter!' })
-    expectExifInputs(exifValues)
+    expect(editedContent).toEqual({ ...style.defaultContent, ...editedExif, title: 'Poetry of winter!' })
+    expectExifInputs(editedExif)
     expect(vi.mocked(renderPreview).mock.calls[1]![4]).toEqual(colors)
     expect(previewCanvas()).toBe(oldCanvas)
     expect(Number(oldCanvas.dataset.renderSequence)).toBe(oldSequence + 1)
-    expect(oldCanvas).toHaveAttribute('data-revision', String(Number(oldRevision) + 2))
+    const textEdits = EXIF_MANAGED_FIELDS.reduce((total, key) => total + 1 + editedExif[key].length, 2)
+    expect(oldCanvas).toHaveAttribute('data-revision', String(Number(oldRevision) + textEdits))
     const exportButton = screen.getByRole('button', { name: '导出并下载' })
     expect(exportButton).toBeEnabled()
     const exporting = user.click(exportButton)
@@ -322,7 +342,8 @@ describe('real editor wiring and scheduled previews', () => {
     expect(renderExport).toHaveBeenCalledOnce()
     const [exportRequest, exportSignal] = vi.mocked(renderExport).mock.calls[0]!
     expect(exportRequest.content).toBe(editedContent)
-    expect(exportRequest.content).toEqual({ ...style.defaultContent, ...exifValues, title: 'Poetry of winter!' })
+    expect(exportRequest.content).toEqual({ ...style.defaultContent, ...editedExif, title: 'Poetry of winter!' })
+    expect(first.metadata).toEqual(exifValues)
     expect(exportRequest.file).toBe(first.file)
     expect(exportRequest.style).toBe(style)
     expect(exportRequest.palette).toBe(vi.mocked(renderPreview).mock.calls[1]![4])
@@ -339,7 +360,7 @@ describe('real editor wiring and scheduled previews', () => {
     await act(async () => {})
     expect(first.release).toHaveBeenCalledOnce()
     expect(screen.getByLabelText('标题')).toHaveValue('POETRY OF NATURE')
-    expectExifInputs(emptyExif)
+    expectExifInputs(replacementValues)
     expect(extractPhotoPalette).toHaveBeenCalledTimes(2)
     expect(extractPhotoPalette).toHaveBeenLastCalledWith(second, 5, expect.any(AbortSignal))
     const nextCanvas = previewCanvas()
@@ -352,7 +373,9 @@ describe('real editor wiring and scheduled previews', () => {
     expect(Number(nextCanvas.dataset.renderSequence)).toBe(oldSequence + 2)
     expect(vi.mocked(renderPreview).mock.calls[1]![5]).toBe(oldCanvas)
     expect(vi.mocked(renderPreview).mock.calls[2]![5]).toBe(nextCanvas)
-    expect(vi.mocked(renderPreview).mock.calls[2]![2]).toEqual({ ...style.defaultContent, ...emptyExif })
+    expect(vi.mocked(renderPreview).mock.calls[2]![2]).toEqual({ ...style.defaultContent, ...replacementValues })
+    expect(editedContent).toEqual({ ...style.defaultContent, ...editedExif, title: 'Poetry of winter!' })
+    expect(first.metadata).toEqual(exifValues)
     expect([nextCanvas.width, nextCanvas.height]).toEqual([2170, 2147])
     expect(nextCanvas).toBeVisible()
     view.unmount()
@@ -360,8 +383,8 @@ describe('real editor wiring and scheduled previews', () => {
     expect([nextCanvas.width, nextCanvas.height]).toEqual([0, 0])
     expect(vi.mocked(renderPreview).mock.calls.every((call) => call[3].aborted)).toBe(true)
   })
-  it('keeps missing EXIF empty and readonly despite forged style defaults, with the same preview/export content', async () => {
-    const image = photo('no-exif.png')
+  it('starts missing EXIF empty despite forged defaults and passes all six manually entered fields to preview/export', async () => {
+    const image = { ...photo('no-exif.png'), metadata: Object.freeze({}) }
     const custom = { ...style, defaultContent: Object.freeze({ ...style.defaultContent, ...exifValues }) }
     vi.mocked(decodePreview).mockResolvedValueOnce(image)
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
@@ -370,26 +393,33 @@ describe('real editor wiring and scheduled previews', () => {
     await dropPhoto(image)
     await frame()
     expectExifInputs(emptyExif)
-    await rejectExifEdits(user, emptyExif)
-    expect(frames.size).toBe(0)
-    expect(renderPreview).toHaveBeenCalledOnce()
     const originalContent = vi.mocked(renderPreview).mock.calls[0]![2]
     expect(originalContent).toEqual({ ...style.defaultContent, ...emptyExif })
+    await editExifInputs(user, editedExif)
+    expectExifInputs(editedExif)
+    expect(frames.size).toBe(1)
+    expect(renderPreview).toHaveBeenCalledOnce()
     fireEvent.change(screen.getByLabelText('标题'), { target: { value: 'No EXIF title' } })
     await frame()
     const content = vi.mocked(renderPreview).mock.calls.at(-1)![2]
-    expect(content).toEqual({ ...style.defaultContent, ...emptyExif, title: 'No EXIF title' })
-    expectExifInputs(emptyExif)
+    expect(content).not.toBe(originalContent)
+    expect(content).toEqual({ ...style.defaultContent, ...editedExif, title: 'No EXIF title' })
+    expect(originalContent).toEqual({ ...style.defaultContent, ...emptyExif })
+    expect(image.metadata).toEqual({})
+    expectExifInputs(editedExif)
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '导出并下载' })) })
     expect(renderExport).toHaveBeenCalledOnce()
     expect(vi.mocked(renderExport).mock.calls[0]![0].content).toBe(content)
+    expect(vi.mocked(renderExport).mock.calls[0]![0].content).toEqual({ ...style.defaultContent, ...editedExif, title: 'No EXIF title' })
+    expect(vi.mocked(renderExport).mock.calls[0]![0].file).toBe(image.file)
     expect(downloadExport).toHaveBeenCalledOnce()
+    expect(image.metadata).toEqual({})
     expect(custom.defaultContent).toEqual({ ...style.defaultContent, ...exifValues })
     expect(decodePreview).toHaveBeenCalledOnce()
     expect(extractPhotoPalette).toHaveBeenCalledOnce()
     expect(renderPreview).toHaveBeenCalledTimes(2)
   })
-  it('routes drop through the same decoder and preserves a good preview after a bad file', async () => {
+  it('routes drop through the same decoder and preserves the edited six fields and good preview after a bad file', async () => {
     const first = { ...photo(), metadata: exifValues }
     vi.mocked(decodePreview).mockResolvedValueOnce(first).mockRejectedValueOnce(new Error('图片解码失败：文件损坏'))
     render(<MemoryRouter><EditorPage style={style} /></MemoryRouter>)
@@ -398,13 +428,16 @@ describe('real editor wiring and scheduled previews', () => {
     expect(screen.getByLabelText('标题')).toBeInTheDocument()
     // Palette completion replaces the pending preview frame; flush only after it settles.
     expect(paletteStatus()).toHaveAttribute('data-palette-status', 'ready')
+    expectExifInputs(exifValues)
+    for (const key of EXIF_MANAGED_FIELDS) fireEvent.change(screen.getByRole('textbox', { name: exifLabels[key] }), { target: { value: editedExif[key] } })
+    fireEvent.change(screen.getByLabelText('标题'), { target: { value: 'Keep my edited photo' } })
     await frame()
     const goodPreview = previewCanvas()
     expect(goodPreview).toBeVisible()
     const goodSequence = goodPreview.getAttribute('data-render-sequence')
     const goodContent = vi.mocked(renderPreview).mock.calls.at(-1)![2]
-    expect(goodContent).toEqual({ ...style.defaultContent, ...exifValues })
-    expectExifInputs(exifValues)
+    expect(goodContent).toEqual({ ...style.defaultContent, ...editedExif, title: 'Keep my edited photo' })
+    expectExifInputs(editedExif)
     await act(async () => {
       fireEvent.drop(drop, { dataTransfer: { files: [new File(['bad'], 'bad.jpg')] } })
     })
@@ -417,7 +450,11 @@ describe('real editor wiring and scheduled previews', () => {
     expect(first.release).not.toHaveBeenCalled()
     expect(renderPreview).toHaveBeenCalledOnce()
     expect(vi.mocked(renderPreview).mock.calls.at(-1)![2]).toBe(goodContent)
-    expectExifInputs(exifValues)
+    expectExifInputs(editedExif)
+    expect(screen.getByLabelText('标题')).toHaveValue('Keep my edited photo')
+    expect(first.metadata).toEqual(exifValues)
+    expect(decodePreview).toHaveBeenCalledTimes(2)
+    expect(extractPhotoPalette).toHaveBeenCalledOnce()
     fireEvent.drop(drop, { dataTransfer: { files: [first.file, first.file] } })
     expect(screen.getByRole('alert')).toHaveTextContent('一次选择一张')
   })

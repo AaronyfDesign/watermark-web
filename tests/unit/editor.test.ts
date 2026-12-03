@@ -13,6 +13,10 @@ const exifContent = Object.freeze({
   focalLength: '61mm', aperture: 'f/5.0', shutterSpeed: '1/50', iso: 'ISO5000',
 })
 const emptyExif = { photographedAt: '', equipment: '', focalLength: '', aperture: '', shutterSpeed: '', iso: '' }
+const editedExif = Object.freeze({
+  photographedAt: '2026.11.30 18:20:45', equipment: 'Canon EOS R5',
+  focalLength: '35mm', aperture: 'f/2.8', shutterSpeed: '1/125', iso: 'ISO400',
+})
 
 function photo(name: string): LoadedPhoto {
   return { file: new File([], name), bitmap: { close: vi.fn() } as unknown as ImageBitmap, original: { width: 6000, height: 4000 }, preview: { width: 2048, height: 1365 }, orientation: 1, metadata: { equipment: name }, decodeMs: 1, decodePath: 'bitmap-resize', release: vi.fn() }
@@ -25,32 +29,40 @@ function deferred<T>() {
 }
 
 describe('editor state and file replacement races', () => {
-  it('edits the title but keeps all six EXIF values, photo identity and defaults unchanged', () => {
-    const original = initialEditorState(defaults)
+  it('autofills all six EXIF fields and edits them and the title without mutating source metadata, photo identity or defaults', () => {
+    const original = initialEditorState(defaults, poetryOfNatureFields)
     const image = { ...photo('A'), metadata: exifContent }
     const loaded = editorReducer(editorReducer(original, { type: 'loading', requestId: 1 }), { type: 'loaded', requestId: 1, photo: image, defaults })
     expect(loaded.content).toEqual({ ...defaults, ...exifContent })
     let state = editorReducer(loaded, { type: 'edit', key: 'title', value: 'Poetry of winter' })
-    const edited = state
+    expect(state.revision).toBe(2)
     for (const key of EXIF_MANAGED_FIELDS) {
-      state = editorReducer(state, { type: 'edit', key, value: `${key} edited` })
-      expect(state).toBe(edited)
-      expect(state.content).toBe(edited.content)
-      expect(state.revision).toBe(2)
-      expect(state.content[key]).toBe(exifContent[key])
+      const previous = state
+      const action = { type: 'edit', key, value: editedExif[key] } as const
+      state = editorReducer(state, action)
+      expect(state).not.toBe(previous)
+      expect(state.content).not.toBe(previous.content)
+      expect(state.revision).toBe(previous.revision + 1)
+      expect(state.content[key]).toBe(editedExif[key])
+      expect(previous.content[key]).toBe(exifContent[key])
+      expect(editorReducer(state, action)).toBe(state)
     }
     expect(state.photo).toBe(loaded.photo)
-    expect(state.content).toEqual({ ...defaults, ...exifContent, title: 'Poetry of winter' })
-    expect(defaults.title).toBe('POETRY OF NATURE')
+    expect(state.content).toEqual({ ...defaults, ...editedExif, title: 'Poetry of winter' })
+    expect(state.revision).toBe(2 + EXIF_MANAGED_FIELDS.length)
+    expect(loaded.content).toEqual({ ...defaults, ...exifContent })
+    expect(defaults).toMatchObject({ ...emptyExif, title: 'POETRY OF NATURE' })
     expect(image.metadata).toBe(exifContent)
+    expect(image.metadata).toEqual({ photographedAt: '2026.12.02 09:30:05', equipment: 'NIKON Z 8', focalLength: '61mm', aperture: 'f/5.0', shutterSpeed: '1/50', iso: 'ISO5000' })
     expect(original.photo).toBeNull()
     expect(editorReducer(original, { type: 'edit', key: 'title', value: 'no' })).toBe(original)
     expect(editorReducer(state, { type: 'edit', key: 'unknown', value: 'no' })).toBe(state)
   })
   it('keeps the last good photo on failure, resets content on successful replacement, ignores stale IDs', () => {
     const first = { ...photo('A'), metadata: exifContent }
-    let state = editorReducer(initialEditorState(defaults), { type: 'loaded', requestId: 0, photo: first, defaults })
+    let state = editorReducer(initialEditorState(defaults, poetryOfNatureFields), { type: 'loaded', requestId: 0, photo: first, defaults })
     state = editorReducer(state, { type: 'edit', key: 'title', value: 'custom' })
+    for (const key of EXIF_MANAGED_FIELDS) state = editorReducer(state, { type: 'edit', key, value: editedExif[key] })
     const content = state.content
     const revision = state.revision
     state = editorReducer(state, { type: 'loading', requestId: 2 })
@@ -62,16 +74,20 @@ describe('editor state and file replacement races', () => {
     expect(state.content.title).toBe('custom')
     expect(state.photo).toBe(first)
     expect(state.content).toBe(content)
-    expect(state.content).toEqual({ ...defaults, ...exifContent, title: 'custom' })
+    expect(state.content).toEqual({ ...defaults, ...editedExif, title: 'custom' })
     expect(state.revision).toBe(revision)
     state = editorReducer(state, { type: 'loaded', requestId: 2, photo: photo('B'), defaults })
     expect(state.content).toEqual({ ...defaults, ...emptyExif, equipment: 'B' })
     expect(state.revision).toBe(revision + 1)
     const replacementExif = { ...exifContent, photographedAt: '2025.01.02 03:04:05', equipment: 'Canon EOS R5', focalLength: '24mm', aperture: 'f/2.8', shutterSpeed: '1/125', iso: 'ISO100' }
+    state = editorReducer(state, { type: 'edit', key: 'title', value: 'Another title' })
+    for (const key of EXIF_MANAGED_FIELDS) state = editorReducer(state, { type: 'edit', key, value: editedExif[key] })
     state = editorReducer(state, { type: 'loaded', requestId: 2, photo: { ...photo('C'), metadata: replacementExif }, defaults })
     expect(state.content).toEqual({ ...defaults, ...replacementExif })
+    for (const key of EXIF_MANAGED_FIELDS) state = editorReducer(state, { type: 'edit', key, value: editedExif[key] })
     state = editorReducer(state, { type: 'loaded', requestId: 2, photo: { ...photo('D'), metadata: {} }, defaults })
     expect(state.content).toEqual({ ...defaults, ...emptyExif })
+    expect(first.metadata).toBe(exifContent)
   })
   it('preserves each style defaultContent, including four-color and no-palette styles', () => {
     const four = Object.freeze({ ...defaults, paletteCount: 4 })
@@ -134,17 +150,32 @@ describe('editor state and file replacement races', () => {
       const custom = Object.freeze({ ...defaults, [key]: 'forged default' })
       const initial = initialEditorState(custom)
       const previous = editorReducer(initial, { type: 'loaded', requestId: 0, photo: { ...photo('A'), metadata: exifContent }, defaults: custom })
+      const edited = editorReducer(previous, { type: 'edit', key, value: editedExif[key] })
       const metadata = (value === undefined ? {} : { [key]: value }) as StyleContent
-      const loaded = editorReducer(previous, { type: 'loaded', requestId: 0, photo: { ...photo('B'), metadata }, defaults: custom })
+      const loaded = editorReducer(edited, { type: 'loaded', requestId: 0, photo: { ...photo('B'), metadata }, defaults: custom })
       expect(loaded.content).toEqual({ ...defaults, ...emptyExif })
+      expect(edited.content[key]).toBe(editedExif[key])
       expect(previous.content[key]).toBe(exifContent[key])
       expect(custom[key]).toBe('forged default')
     })
-    it.each([false, true])('rejects edit and every select value without changing state/content/revision (EXIF present: %s)', (present) => {
-      const initial = initialEditorState(defaults)
-      const loaded = editorReducer(initial, { type: 'loaded', requestId: 0, photo: { ...photo('A'), metadata: present ? exifContent : {} }, defaults })
-      for (const state of [initial, loaded]) {
-        expect(editorReducer(state, { type: 'edit', key, value: 'forged edit' })).toBe(state)
+    it.each([false, true])('allows text editing and clearing after import but rejects unloaded edits and every select value (EXIF present: %s)', (present) => {
+      const initial = initialEditorState(defaults, poetryOfNatureFields)
+      const metadata = present ? exifContent : Object.freeze({})
+      const loaded = editorReducer(initial, { type: 'loaded', requestId: 0, photo: { ...photo('A'), metadata }, defaults })
+      const action = { type: 'edit', key, value: editedExif[key] } as const
+      expect(editorReducer(initial, action)).toBe(initial)
+      const edited = editorReducer(loaded, action)
+      expect(edited.content).toEqual({ ...loaded.content, [key]: editedExif[key] })
+      expect(edited.content).not.toBe(loaded.content)
+      expect(edited.revision).toBe(loaded.revision + 1)
+      expect(edited.photo).toBe(loaded.photo)
+      expect(editorReducer(edited, action)).toBe(edited)
+      const cleared = editorReducer(edited, { ...action, value: '' })
+      expect(cleared.content).toEqual({ ...edited.content, [key]: '' })
+      expect(cleared.revision).toBe(edited.revision + 1)
+      expect(cleared.photo).toBe(loaded.photo)
+      expect(editorReducer(cleared, { ...action, value: '' })).toBe(cleared)
+      for (const state of [initial, loaded, edited, cleared]) {
         for (const value of ['forged select', 5000, true, false] satisfies ContentValue[]) {
           const next = editorReducer(state, { type: 'select', key, value })
           expect(next).toBe(state)
@@ -153,6 +184,8 @@ describe('editor state and file replacement races', () => {
         }
       }
       expect(loaded.content[key]).toBe(present ? exifContent[key] : '')
+      expect(loaded.photo!.metadata).toBe(metadata)
+      expect(metadata).toEqual(present ? exifContent : {})
     })
     it('prioritizes EXIF over a conflicting select declaration and ignores inherited metadata', () => {
       const custom = { ...defaults, [key]: 'forged default' }

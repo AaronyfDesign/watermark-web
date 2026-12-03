@@ -187,31 +187,39 @@ describe('P02 shared Canvas rendering', () => {
     expectLineWithin(recorder, regionFor(request, 'equipment'), 'Nikon Z 8')
     expect(content.title).toBe('  Poetry of winter  ')
   })
-  it.each([1000, 6000])('draws unchanged EXIF values and an uppercase edited title at photo width %i', async (width) => {
+  it.each([
+    { width: 1000, hasExif: true }, { width: 6000, hasExif: true },
+    { width: 1000, hasExif: false }, { width: 6000, hasExif: false },
+  ])('draws all six edited fields and an uppercase title at photo width $width (source EXIF present: $hasExif)', async ({ width, hasExif }) => {
     const { request, recorder } = createRequest(width, width * 0.7)
-    const metadata = formatExif({ DateTimeOriginal: '2026:12:02 09:30:00', Make: 'NIKON CORPORATION', Model: 'NIKON Z 8', FocalLength: 61, FNumber: 5, ExposureTime: 0.02, ISO: 5000 })
+    const sourceExif = formatExif({ DateTimeOriginal: '2026:12:02 09:30:00', Make: 'NIKON CORPORATION', Model: 'NIKON Z 8', FocalLength: 61, FNumber: 5, ExposureTime: 0.02, ISO: 5000 })
+    expect(sourceExif).toEqual({ photographedAt: '2026.12.02 09:30:00', equipment: 'NIKON Z 8', focalLength: '61mm', aperture: 'f/5.0', shutterSpeed: '1/50', iso: 'ISO5000' })
+    const metadata = Object.freeze(hasExif ? sourceExif : {})
     const photo: LoadedPhoto = {
       file: new File([], 'exif.jpg'), bitmap: request.bitmap as ImageBitmap,
       original: { width: 6000, height: 4200 }, preview: { width: 1000, height: 700 },
       orientation: 1, metadata, decodeMs: 1, decodePath: 'bitmap-resize', release: vi.fn(),
     }
     const defaults = poetryOfNatureStyle.defaultContent
-    const loaded = editorReducer(initialEditorState(defaults), { type: 'loaded', requestId: 0, photo, defaults })
-    expect(loaded.content).toEqual(sampleContent)
-    const edited = editorReducer(loaded, { type: 'edit', key: 'title', value: 'Poetry of winter' })
+    const loaded = editorReducer(initialEditorState(defaults, poetryOfNatureStyle.fields), { type: 'loaded', requestId: 0, photo, defaults })
+    expect(loaded.content).toEqual(hasExif ? sampleContent : defaults)
+    const editedExif = { photographedAt: '2026.11.30 18:20:45', equipment: 'Canon EOS R5', focalLength: '35mm', aperture: 'f/2.8', shutterSpeed: '1/125', iso: 'ISO400' }
+    let edited = editorReducer(loaded, { type: 'edit', key: 'title', value: 'Poetry of winter' })
     for (const key of EXIF_MANAGED_FIELDS) {
-      expect(editorReducer(edited, { type: 'edit', key, value: 'FORGED' })).toBe(edited)
+      edited = editorReducer(edited, { type: 'edit', key, value: editedExif[key] })
       expect(editorReducer(edited, { type: 'select', key, value: 'FORGED' })).toBe(edited)
-      expect(edited.content[key]).toBe(sampleContent[key])
+      expect(edited.content[key]).toBe(editedExif[key])
     }
     await poetryOfNatureStyle.render({ ...request, content: edited.content })
     expectLineWithin(recorder, regionFor(request, 'title'), 'POETRY OF WINTER')
-    expectLineWithin(recorder, regionFor(request, 'photographedAt'), 'PHOTOGRAPHED IN : 2026.12.02 09:30:00')
-    expectLineWithin(recorder, regionFor(request, 'equipment'), 'NIKON Z 8')
-    expectLineWithin(recorder, regionFor(request, 'parameters'), '61mm\u2002\u2002\u2002f/5.0\u2002\u2002\u20021/50\u2002\u2002\u2002ISO5000')
-    expect(edited.content).toEqual({ ...sampleContent, title: 'Poetry of winter' })
+    expectLineWithin(recorder, regionFor(request, 'photographedAt'), 'PHOTOGRAPHED IN : 2026.11.30 18:20:45')
+    expectLineWithin(recorder, regionFor(request, 'equipment'), 'Canon EOS R5')
+    expectLineWithin(recorder, regionFor(request, 'parameters'), '35mm\u2002\u2002\u2002f/2.8\u2002\u2002\u20021/125\u2002\u2002\u2002ISO400')
+    expect(edited.content).toEqual({ ...defaults, ...editedExif, title: 'Poetry of winter' })
+    expect(loaded.content).toEqual(hasExif ? sampleContent : defaults)
     expect(edited.photo).toBe(photo)
     expect(photo.metadata).toBe(metadata)
+    expect(photo.metadata).toEqual(hasExif ? sourceExif : {})
     expect(photo.release).not.toHaveBeenCalled()
     expect(recorder.methods.drawImage).toHaveBeenCalledExactlyOnceWith(request.bitmap, request.layout.photo.x, request.layout.photo.y, width, width * 0.7)
   })

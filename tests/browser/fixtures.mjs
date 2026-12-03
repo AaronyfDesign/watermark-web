@@ -255,6 +255,21 @@ async function decode(bytes, { orient = false, flatten = false } = {}) {
   return { data, info, metadata }
 }
 
+/** Decode the committed WebP independently; the browser separately checks served bytes. */
+export async function verifyCoverAsset(input, { width, height, size } = {}) {
+  const bytes = await inputBytes(input)
+  const image = await decode(bytes)
+  assert.equal(image.metadata.format, 'webp')
+  assert.deepEqual(sizeOf(image.info), { width, height })
+  if (size !== undefined) {
+    assert.equal(bytes.length, size)
+    assert.ok(bytes.length >= 100_000 && bytes.length <= 200_000)
+  }
+  for (const key of ['exif', 'xmp', 'iptc', 'icc']) assert.ok(!image.metadata[key]?.length, `Cover retained ${key}`)
+  assert.equal(image.metadata.orientation, undefined)
+  return { size: bytes.length, hash: hash(bytes), metadata: metadataSummary(image.metadata) }
+}
+
 function assertOpaque(image, label) {
   for (let offset = 3; offset < image.data.length; offset += 4) {
     if (image.data[offset] !== 255) assert.fail(`${label}: transparent pixel at ${Math.floor(offset / 4)}`)
@@ -443,6 +458,134 @@ export async function verifyExport(source, downloaded, { scale = 100, format = '
   }
 }
 
+// Independent Poetry text regions, expressed against the oriented photo width.
+// These crops exclude the photo and palette: whole-canvas averages can hide stale text.
+function poetryTextRegions({ width, height }) {
+  const side = Math.round(width * 0.03), bottom = Math.round(width * 0.185) + height
+  const area = (x, y, w, h) => ({ left: Math.floor(x) - 2, top: Math.floor(y) - 2,
+    width: Math.ceil(x + w) - Math.floor(x) + 4, height: Math.ceil(y + h) - Math.floor(y) + 4 })
+  return {
+    title: area(side, width * 0.067, width, width * 0.05),
+    photographedAt: area(side, width * 0.12, width, width * 0.06),
+    equipment: area(side + width * 0.5, bottom + width * 0.056, width * 0.5, width * 0.054),
+    parameters: area(side + width * 0.5, bottom + width * 0.112, width * 0.5, width * 0.06),
+  }
+}
+
+// P10 real 1272x1258 captures: 885 / 1,508,672 outside pixels differ;
+// 884 have RGB max=1, one max=2, alpha is identical. Bound the exception to
+// <=0.1% pixels and <=2 RGB levels; never apply it to the legacy whole-image oracle.
+const READBACK_NOISE = Object.freeze({ maxChannelError: 2, maxChangedPixelFraction: 0.001, maxAlphaError: 0 })
+// P10 second production run (coordination/p10-evidence/production-p10/report.json):
+// I AM upper, 75% PNG 3000x3000, clear versus 0% backing failed exact equivalence:
+// only 21 / 9,000,000 pixels differed (RGB <=1, alphaChanged=21, maxAlphaError=1).
+// Each export had already passed verifyIAmExport, including exact transparent-source
+// 0/128/255 samples. Opt in ONLY for scaled I AM equivalence, never those source
+// samples, Poetry or 100% exports. No whole-region alpha change is permitted.
+const SCALED_ALPHA_ROUNDING = Object.freeze({ ...READBACK_NOISE, maxAlphaError: 1, maxAlphaChangedPixelFraction: 0.00001 })
+
+function rasterDifference(first, second, { region, outside = false, premultiplied = false } = {}) {
+  assert.deepEqual(sizeOf(first.info), sizeOf(second.info))
+  assert.equal(first.info.channels, 4)
+  assert.equal(second.info.channels, 4)
+  const stats = { pixels: 0, changed: 0, substantive: 0, ink: 0, changedInk: 0,
+    maxChannelError: 0, meanChannelError: 0, alphaChanged: 0, maxAlphaError: 0, histogram: {} }
+  let totalError = 0
+  for (let y = 0; y < second.info.height; y++) for (let x = 0; x < second.info.width; x++) {
+    const inside = !region || (x >= region.left && x < region.left + region.width && y >= region.top && y < region.top + region.height)
+    if (outside ? inside : !inside) continue
+    const offset = (y * second.info.width + x) * 4
+    const alphaError = Math.abs(first.data[offset + 3] - second.data[offset + 3])
+    stats.pixels++
+    stats.alphaChanged += Number(alphaError !== 0)
+    stats.maxAlphaError = Math.max(stats.maxAlphaError, alphaError)
+    let error = 0
+    for (let channel = 0; channel < 3; channel++) {
+      const a = first.data[offset + channel] * (premultiplied ? first.data[offset + 3] / 255 : 1)
+      const b = second.data[offset + channel] * (premultiplied ? second.data[offset + 3] / 255 : 1)
+      const delta = Math.abs(a - b)
+      error = Math.max(error, delta)
+      totalError += delta
+    }
+    // Ceil only histogram buckets; all limits use the unrounded error.
+    const bucket = Math.ceil(error)
+    stats.histogram[bucket] = (stats.histogram[bucket] ?? 0) + 1
+    stats.changed += Number(error > 0)
+    stats.substantive += Number(error > READBACK_NOISE.maxChannelError)
+    stats.maxChannelError = Math.max(stats.maxChannelError, error)
+    const ink = second.data[offset] < 220 && second.data[offset + 1] < 220 && second.data[offset + 2] < 220
+    stats.ink += Number(ink)
+    stats.changedInk += Number(ink && error > READBACK_NOISE.maxChannelError)
+  }
+  assert.ok(stats.pixels > 0, 'Empty pixel comparison region')
+  stats.changedPixelFraction = stats.changed / stats.pixels
+  stats.alphaChangedPixelFraction = stats.alphaChanged / stats.pixels
+  stats.meanChannelError = totalError / (stats.pixels * 3)
+  return stats
+}
+
+function assertReadbackNoise(stats, label, alphaMode = 'exact') {
+  assert.ok(['exact', 'scaled-rounding'].includes(alphaMode), 'Unknown PNG alpha comparison mode')
+  const limits = alphaMode === 'scaled-rounding' ? SCALED_ALPHA_ROUNDING : READBACK_NOISE
+  const evidence = JSON.stringify({ stats, limits, alphaMode })
+  if (alphaMode === 'exact') assert.equal(stats.alphaChanged, 0, `${label}: alpha must remain exact; ${evidence}`)
+  else {
+    assert.ok(stats.maxAlphaError <= limits.maxAlphaError, `${label}: alpha difference exceeds scaled rounding; ${evidence}`)
+    assert.ok(stats.alphaChangedPixelFraction <= limits.maxAlphaChangedPixelFraction, `${label}: alpha rounding fraction exceeded; ${evidence}`)
+  }
+  assert.ok(stats.maxChannelError <= READBACK_NOISE.maxChannelError, `${label}: RGB difference exceeds readback noise; ${evidence}`)
+  assert.ok(stats.changedPixelFraction <= READBACK_NOISE.maxChangedPixelFraction, `${label}: noise fraction exceeded; ${evidence}`)
+  return { ...stats, limits }
+}
+
+/** EACH field must change real ink, not only low-bit noise; alpha stays exact everywhere. */
+export async function verifyPoetryTextEdit(before, after, photo, key) {
+  const first = await decode(await inputBytes(before)), second = await decode(await inputBytes(after))
+  assert.equal(first.metadata.format, 'png')
+  assert.equal(second.metadata.format, 'png')
+  assert.deepEqual(sizeOf(first.info), sizeOf(second.info))
+  assertOpaque(first, 'Poetry before edit')
+  assertOpaque(second, 'Poetry after edit')
+  assert.ok(['photographedAt', 'equipment', 'focalLength', 'aperture', 'shutterSpeed', 'iso'].includes(key))
+  const region = poetryTextRegions(photo)[['photographedAt', 'equipment'].includes(key) ? key : 'parameters']
+  const inside = rasterDifference(first, second, { region })
+  const outside = assertReadbackNoise(rasterDifference(first, second, { region, outside: true }), `${key}: outside text region`)
+  assert.equal(inside.alphaChanged, 0, `${key}: alpha changed inside text region`)
+  assert.ok(inside.substantive >= 5, `${key}: edited text did not change real pixels above the noise floor; ${JSON.stringify(inside)}`)
+  assert.ok(inside.ink >= 5 && inside.changedInk >= 5, `${key}: edited text has no changed ink; ${JSON.stringify(inside)}`)
+  return { key, region, changed: inside.substantive, ink: inside.ink, inside, outside, beforeHash: hash(first.data), afterHash: hash(second.data) }
+}
+
+/** Same-size PNG equivalence, exact alpha by default; scaled I AM rounding is explicit and sparse. */
+export async function comparePngReadback(firstInput, secondInput, { premultiplied = false, alphaMode = 'exact' } = {}) {
+  const a = await inputBytes(firstInput), b = await inputBytes(secondInput)
+  const first = await decode(a), second = await decode(b)
+  assert.equal(first.metadata.format, 'png')
+  assert.equal(second.metadata.format, 'png')
+  const pixels = assertReadbackNoise(rasterDifference(first, second, { premultiplied }), 'PNG visual equivalence', alphaMode)
+  return { first: { hash: hash(a), ...sizeOf(first.info) }, second: { hash: hash(b), ...sizeOf(second.info) },
+    hashEqual: hash(a) === hash(b), alphaMode,
+    mode: `${premultiplied ? 'premultiplied-rgb' : 'rgb'}-${alphaMode === 'exact' ? 'exact-alpha' : 'scaled-alpha-rounding'}`, pixels }
+}
+
+/** Compare every text crop, in addition to the unchanged whole-frame/photo oracle. */
+export async function comparePoetryTextRegions(preview, downloaded, photo) {
+  const a = await inputBytes(preview), b = await inputBytes(downloaded)
+  const metadata = await sharp(a, STRICT).metadata(), exported = await sharp(b, STRICT).metadata()
+  // These edit cases intentionally use <=2048px source images: preview and original are 1:1.
+  assert.deepEqual(sizeOf(metadata), sizeOf(exported), 'Use unscaled Poetry edit fixtures for text-pixel comparisons')
+  const result = {}
+  for (const [name, area] of Object.entries(poetryTextRegions(photo))) {
+    const crop = (bytes) => sharp(bytes, STRICT).extract(area).png().toBuffer()
+    const first = await crop(a), second = await crop(b)
+    const raw = exported.format === 'png' ? await comparePngReadback(first, second) : null
+    const comparison = await comparePreviewToExport(first, second, exported.format === 'png'
+      ? { maxMeanError: 0.01, maxTileMeanError: 0.1, pixelThreshold: 2, maxBadPixelFraction: 0 } : {})
+    result[name] = { ...comparison, raw }
+  }
+  return result
+}
+
 // I AM retains PNG alpha. Compare premultiplied RGB (the observable contribution),
 // plus alpha independently; hidden RGB at alpha=0 has no defined visual meaning.
 // JPEG composites that same RGBA result over black, not Poetry's #FCFCFA paper.
@@ -550,7 +693,7 @@ async function verifyIAmOutline(reference, output, geometry, format, quality) {
  * the controls. Do not reuse or relax Poetry's framed verifyExport above.
  */
 export async function verifyIAmExport(source, downloaded, {
-  scale = 100, format = 'jpeg', quality = 92, geometry,
+  scale = 100, format = 'jpeg', quality = 92, geometry, backing = false, backingOpacity = 50,
 } = {}) {
   assert.ok([100, 75, 50, 25].includes(scale))
   assert.ok(Number.isInteger(quality) && quality >= 10 && quality <= 100)
@@ -575,6 +718,10 @@ export async function verifyIAmExport(source, downloaded, {
   assert.ok(geometry?.left && Array.isArray(geometry.text), 'Observed I AM geometry is mandatory')
   assert.deepEqual(geometry.canvas, [canvas.width, canvas.height])
   const { left, right, strokeWidth, backingAlpha, text } = geometry
+  assert.equal(typeof backing, 'boolean')
+  assert.ok(Number.isInteger(backingOpacity) && backingOpacity >= 0 && backingOpacity <= 100)
+  const expectedBackingAlpha = backing && right ? backingOpacity / 100 : 0
+  assert.ok(Math.abs(backingAlpha - expectedBackingAlpha) <= 1 / 255, 'Observed backing must match the UI (default 50%, never 18%)')
   const union = { x: left.x, y: left.y, width: left.width + (right?.width ?? 0), height: left.height }
   assert.ok(union.width <= canvas.width * 0.86 + 1, 'I AM exceeds 86% photo width')
   assert.ok(Math.abs(union.x + union.width / 2 - canvas.width / 2) <= 1)
@@ -582,7 +729,7 @@ export async function verifyIAmExport(source, downloaded, {
   if (right) {
     assert.ok(Math.abs(left.x + left.width - right.x) <= 1)
     assert.ok(Math.abs(left.y - right.y) <= 1 && Math.abs(left.height - right.height) <= 1)
-    assert.ok(strokeWidth >= 2 - 1e-8 && backingAlpha >= 0 && backingAlpha < 1)
+    assert.ok(strokeWidth >= 2 - 1e-8 && backingAlpha >= 0 && backingAlpha <= 1)
   } else assert.equal(text.length, 1, 'Empty statement must not draw a right block')
   let reference = original
   if (canvas.width !== orientedSize.width || canvas.height !== orientedSize.height) {
@@ -628,12 +775,36 @@ export async function verifyIAmExport(source, downloaded, {
       const area = { x: Math.round(right.x + inset + u * (right.width - inset * 2 - width)),
         y: Math.round(right.y + inset + v * (right.height - inset * 2 - height)), width, height }
       if (text.some((line) => overlaps(area, line.bounds, expectedFormat === 'png' ? 1 : 3))) continue
-      interior.push(iamSample(`right-interior-${u}-${v}`, iamMean(reference, area, { backingAlpha, opaque: expectedFormat === 'jpeg' }), iamMean(output, area), area))
+      interior.push({ ...iamSample(`right-interior-${u}-${v}`, iamMean(reference, area, { backingAlpha: expectedBackingAlpha, opaque: expectedFormat === 'jpeg' }), iamMean(output, area), area),
+        sourceAlpha: iamMean(reference, area)[3] })
     }
     assert.ok(interior.length >= 2, 'Need unobstructed right-block interior pixels')
   }
   const transparentOrBacking = interior.length
     ? assertIAmSamples(interior, pixelLimits(expectedFormat, quality), 'I AM right interior RGBA transparency/backing') : null
+  // Measure actual decoded pixels over fully transparent source patches, not just
+  // Canvas fillStyle/trace or an average diluted by opaque source pixels.
+  const transparentSource = { expectedAlpha: expectedFormat === 'png' ? Math.round(expectedBackingAlpha * 255) : 255,
+    pixels: 0, minAlpha: null, maxAlpha: null, blackPixels: 0, blackNoisePixels: 0, maxBlackChannel: 0,
+    limits: { maxAlphaError: 0, maxBlackChannel: READBACK_NOISE.maxChannelError } }
+  for (const region of interior.filter((entry) => entry.sourceAlpha === 0)) {
+    const { x, y, width, height } = region.rect
+    for (let py = y; py < y + height; py++) for (let px = x; px < x + width; px++) {
+      const offset = (py * output.info.width + px) * 4, actual = output.data[offset + 3]
+      assert.equal(actual, transparentSource.expectedAlpha, `Incorrect real alpha at ${px},${py}: ${actual}`)
+      if (expectedFormat === 'png' && actual > 0) {
+        const black = Math.max(output.data[offset], output.data[offset + 1], output.data[offset + 2])
+        assert.ok(black <= READBACK_NOISE.maxChannelError, `Backing over transparent source must be black within 2 readback levels: ${black}`)
+        transparentSource.blackPixels++
+        transparentSource.blackNoisePixels += Number(black > 0)
+        transparentSource.maxBlackChannel = Math.max(transparentSource.maxBlackChannel, black)
+      }
+      transparentSource.pixels++
+      transparentSource.minAlpha = Math.min(transparentSource.minAlpha ?? actual, actual)
+      transparentSource.maxAlpha = Math.max(transparentSource.maxAlpha ?? actual, actual)
+    }
+  }
+  transparentSource.blackNoiseFraction = transparentSource.blackPixels ? transparentSource.blackNoisePixels / transparentSource.blackPixels : 0
   const countColor = (area, color, tolerance) => {
     let matched = 0, total = 0
     // Include pixels whose centers lie inside the region, including a 2px outline.
@@ -655,7 +826,7 @@ export async function verifyIAmExport(source, downloaded, {
   return { size: bytes.length, hash: hash(bytes), hashAlgorithm: 'sha256', format: expectedFormat, scale, qualityRequested: quality,
     source: { size: sourceBytes.length, hash: hash(sourceBytes), metadata: metadataSummary(original.metadata) },
     orientedSize, canvas, photo: { x: 0, y: 0, ...canvas }, metadata: metadataSummary(output.metadata),
-    pixels, alpha, transparentOrBacking, watermark: { geometry, yellow, ink, outline } }
+    pixels, alpha, transparentOrBacking, transparentSource, watermark: { geometry, yellow, ink, outline } }
 }
 
 /** I AM-only adapter. Preserve Poetry's oracle/thresholds; compare RGB over black

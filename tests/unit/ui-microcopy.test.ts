@@ -106,7 +106,7 @@ describe('P07 shared DOM guardrails', () => {
 
   it.each(uiMicrocopyRules.phrases)('does not treat actual business values as instructional copy: %s', (phrase) => {
     const root = document.implementation.createHTMLDocument()
-    root.body.innerHTML = '<input aria-label="标题"><input aria-label="器材名称" readonly><textarea aria-label="文字"></textarea>'
+    root.body.innerHTML = '<input aria-label="标题"><input aria-label="器材名称"><textarea aria-label="文字"></textarea>'
       + '<dl class="photo-info"><dt>当前照片</dt><dd></dd></dl>'
       + '<p class="export-receipt" role="status">已生成并发起下载 · 1.00 MiB（1,048,579 字节） · 1.23 秒<br></p>'
     for (const input of root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')) input.value = phrase
@@ -139,7 +139,7 @@ describe('P07 shared DOM guardrails', () => {
   it('allows accessible labels, subtitles, errors, progress and actual business data', () => {
     const root = document.createElement('div')
     root.innerHTML = '<h1>选择风格</h1><p class="style-subtitle">自然成诗</p><button aria-label="选择照片">选择照片</button>'
-      + '<input aria-label="标题" placeholder="POETRY OF NATURE"><input aria-label="拍摄时间" readonly placeholder="未记录"><p role="alert">图片解码失败：文件损坏</p>'
+      + '<input aria-label="标题" placeholder="POETRY OF NATURE"><input aria-label="拍摄时间" placeholder="未记录"><p role="alert">图片解码失败：文件损坏</p>'
       + '<p role="status">主色提取失败：无法提取照片主色</p><p role="status">正在编码导出文件…</p>'
       + '<p role="status">已提取 5 个主色</p><div id="palette-status" data-palette-colors="[]"></div>'
       + '<dl class="photo-info"><dt>当前照片</dt><dd>trip.jpg</dd><dt>照片区域</dt><dd>6001 × 4001 px</dd></dl>'

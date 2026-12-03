@@ -15,8 +15,9 @@ import { usePhotoPalette } from '../../src/lib/palette/use-palette'
 import { extractPhotoPalette } from '../../src/lib/palette/photo-palette'
 import type { PhotoPaletteResult } from '../../src/lib/palette/photo-palette'
 import { iAmSloganStyle as style } from '../../src/styles/i-am-slogan/definition'
+import { createIAmInitialContent } from '../../src/styles/i-am-slogan/content'
 import { poetryOfNatureStyle } from '../../src/styles/poetry-of-nature/definition'
-import type { StyleContent } from '../../src/styles/types'
+import type { StyleContent, WatermarkStyleDefinition } from '../../src/styles/types'
 import { collectUiMicrocopyViolations, uiMicrocopyRules } from '../assertions/ui-microcopy'
 
 vi.mock('../../src/lib/image/decode', () => ({ decodePreview: vi.fn(), decodeOriginal: vi.fn() }))
@@ -32,7 +33,7 @@ vi.mock('../../src/lib/palette/use-palette', async (importOriginal) => {
 })
 vi.mock('../../src/lib/palette/photo-palette', () => ({ extractPhotoPalette: vi.fn() }))
 
-const defaults = { statement: 'STILL BLOOMING', position: 'center', watermarkScale: 100, backing: false }
+const defaults = { statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50 }
 const exif = { photographedAt: '2026.12.02 09:30:05', equipment: 'NIKON Z 8', focalLength: '61mm', aperture: 'f/5.0', shutterSpeed: '1/50', iso: 'ISO5000' }
 const exifLabels = { photographedAt: '拍摄时间', equipment: '器材名称', focalLength: '焦距', aperture: '光圈', shutterSpeed: '快门', iso: 'ISO' }
 const colors = Object.freeze(['#123456', '#345678', '#56789a', '#789abc', '#9abcde'])
@@ -111,9 +112,12 @@ async function frame() {
   })
   noHints()
 }
-function renderEditor() { return render(<MemoryRouter><EditorPage style={style} /></MemoryRouter>) }
+function renderEditor(definition: WatermarkStyleDefinition = style, reactStrictMode = false) {
+  return render(<MemoryRouter><EditorPage style={definition} /></MemoryRouter>, { reactStrictMode })
+}
 
 beforeEach(() => {
+  vi.spyOn(Math, 'random').mockReturnValue(0)
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
   frames.clear()
   contexts = new Map()
@@ -169,8 +173,8 @@ afterEach(() => {
 })
 
 describe('P08 field-driven I AM editor', () => {
-  it('imports orientation only, rejects polluted EXIF content, and exposes exactly four controls without a palette hook', async () => {
-    const metadata = Object.freeze({ ...exif, title: 'forged title', statement: 'forged statement', position: 'lower', watermarkScale: 150, backing: true, paletteCount: 4, GPSLatitude: 42, XMP: 'private' })
+  it('imports orientation only, rejects polluted EXIF content, and exposes exactly five controls without a palette hook', async () => {
+    const metadata = Object.freeze({ ...exif, title: 'forged title', statement: 'forged statement', position: 'lower', watermarkScale: 150, backing: true, backingOpacity: 100, paletteCount: 4, GPSLatitude: 42, XMP: 'private' })
     const image = photo('private-exif.jpg', metadata)
     const pending = deferred<PhotoPaletteResult>()
     vi.mocked(extractPhotoPalette).mockReturnValue(pending.promise)
@@ -183,10 +187,10 @@ describe('P08 field-driven I AM editor', () => {
     expect(decodePreview).toHaveBeenCalledExactlyOnceWith(image.file, expect.any(AbortSignal), 'orientation-only')
     expect(vi.mocked(decodePreview).mock.calls[0]).toHaveLength(3)
     const controls = screen.getByRole('complementary', { name: '照片设置' }).querySelector('.editor-fields')!
-    expect(controls.querySelectorAll('input, select')).toHaveLength(4)
+    expect(controls.querySelectorAll('input, select')).toHaveLength(5)
     expect(statement()).toHaveAttribute('id', 'editor-text-statement')
     expect(statement()).toHaveAttribute('maxlength', '120')
-    expect(statement()).toHaveValue('STILL BLOOMING')
+    expect(statement()).toHaveValue('SLOGAN')
     expect(statement()).not.toHaveAttribute('readonly')
     const position = screen.getByRole('combobox', { name: '位置' })
     expect(position).toHaveAttribute('id', 'editor-select-position')
@@ -204,8 +208,16 @@ describe('P08 field-driven I AM editor', () => {
     expect(backing).toHaveAttribute('id', 'editor-toggle-backing')
     expect(backing).toHaveAttribute('type', 'checkbox')
     expect(backing).not.toBeChecked()
-    for (const control of [statement(), position, size, backing]) {
-      expect(control).toBeEnabled()
+    const opacity = screen.getByRole('slider', { name: '底衬不透明度' })
+    expect(opacity).toHaveAttribute('id', 'editor-range-backingOpacity')
+    expect(opacity).toHaveAttribute('min', '0')
+    expect(opacity).toHaveAttribute('max', '100')
+    expect(opacity).toHaveAttribute('step', '1')
+    expect(opacity).toHaveValue('50')
+    expect(opacity.closest('label')?.querySelector('output')).toHaveTextContent('50%')
+    expect(opacity).toBeDisabled()
+    for (const control of [statement(), position, size, backing]) expect(control).toBeEnabled()
+    for (const control of [statement(), position, size, backing, opacity]) {
       expect(control.closest('label')).toHaveAttribute('for', control.id)
       expect(control).not.toHaveAccessibleDescription()
       expect(control).not.toHaveAttribute('aria-describedby')
@@ -247,7 +259,7 @@ describe('P08 field-driven I AM editor', () => {
     await upload(user, image)
     await frame()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(statement()).toHaveValue('STILL BLOOMING')
+    expect(statement()).toHaveValue('SLOGAN')
     expect(screen.getByRole('button', { name: '导出并下载' })).toBeEnabled()
     expect(decodePreview).toHaveBeenCalledTimes(2)
     expect(vi.mocked(decodePreview).mock.calls.every((call) => call.length === 3 && call[2] === 'orientation-only')).toBe(true)
@@ -292,6 +304,7 @@ describe('P08 field-driven I AM editor', () => {
     renderEditor()
     await upload(user, image)
     const input = statement()
+    fireEvent.input(input, { target: { value: 'still blooming' } })
     await interact(user.click(input))
     input.setSelectionRange(6, 6)
     await interact(user.keyboard('new '))
@@ -395,7 +408,7 @@ describe('P08 field-driven I AM editor', () => {
     // Some IMEs omit isComposing on the final input before compositionend.
     fireEvent.input(input, { target: { value: raw }, isComposing: false, inputType: 'insertCompositionText' })
     expect(input).toHaveValue(raw)
-    expect(latestPreview().content.statement).toBe('STILL BLOOMING')
+    expect(latestPreview().content.statement).toBe('SLOGAN')
     fireEvent.compositionEnd(input)
     expect(input).toHaveAttribute('maxlength', '120')
     expect(input).toHaveValue('A'.repeat(119))
@@ -488,6 +501,141 @@ describe('P08 field-driven I AM editor', () => {
     noPalette()
   })
 
+  describe.each([false, true])('session initialization (StrictMode=%s)', (strict) => {
+    it.each([[0, 'SLOGAN'], [0.5, 'DEFAULT'], [0.99, 'whatever it takes']] as const)('initializes %s as %j only at mount, not during uploads, rerenders, preview or export', async (value, expected) => {
+      const random = vi.fn(() => value)
+      const createInitialContent = vi.fn(() => createIAmInitialContent(random))
+      const definition = { ...style, createInitialContent }
+      const first = photo('initial.jpg')
+      const second = photo('replacement.jpg')
+      const pending = deferred<LoadedPhoto>()
+      vi.mocked(decodePreview).mockRejectedValueOnce(new Error('first failure')).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(second)
+      const user = setupUser()
+      const view = renderEditor(definition, strict)
+      // React development StrictMode may invoke a mount initializer twice.
+      const mountCalls = strict ? 2 : 1
+      const expectNoReroll = () => {
+        expect(random).toHaveBeenCalledTimes(mountCalls)
+        expect(createInitialContent).toHaveBeenCalledTimes(mountCalls)
+      }
+      expectNoReroll()
+      expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+      view.rerender(<MemoryRouter><EditorPage style={{ ...definition, fields: [...definition.fields] }} /></MemoryRouter>)
+      fireEvent.dragOver(screen.getByRole('region', { name: '照片上传区域' }))
+      fireEvent.dragLeave(screen.getByRole('region', { name: '照片上传区域' }))
+      await upload(user, first)
+      expect(screen.getByRole('alert')).toHaveTextContent('first failure')
+      expectNoReroll()
+      await upload(user, first)
+      expect(screen.getByText('正在读取照片…')).toBeVisible()
+      expectNoReroll()
+      await act(async () => pending.resolve(first))
+      await frame()
+      expect(statement()).toHaveValue(expected)
+      expect(latestPreview().content).toEqual({ ...defaults, statement: expected })
+      const canvas = previewCanvas()
+      await interact(user.selectOptions(screen.getByRole('combobox', { name: '位置' }), JSON.stringify('lower')))
+      await frame()
+      expectNoReroll()
+      await upload(user, second)
+      await frame()
+      expect(statement()).toHaveValue(expected)
+      expect(latestPreview().content).toEqual({ ...defaults, statement: expected, position: 'lower' })
+      expect(first.release).toHaveBeenCalledOnce()
+      expect([canvas.width, canvas.height]).toEqual([0, 0])
+      await interact(user.click(screen.getByRole('button', { name: '导出并下载' })))
+      expect(vi.mocked(renderExport).mock.calls.at(-1)![0].content).toBe(latestPreview().content)
+      expectNoReroll()
+      view.unmount()
+      expect(second.release).toHaveBeenCalledOnce()
+      const nextValue = value === 0 ? 0.5 : 0
+      random.mockReturnValue(nextValue)
+      const next = photo('new-session.jpg')
+      vi.mocked(decodePreview).mockResolvedValueOnce(next)
+      renderEditor(definition, strict)
+      expect(random).toHaveBeenCalledTimes(mountCalls * 2)
+      await upload(user, next)
+      await frame()
+      expect(statement()).toHaveValue(nextValue === 0.5 ? 'DEFAULT' : 'SLOGAN')
+      expect(random).toHaveBeenCalledTimes(mountCalls * 2)
+      noPalette()
+    })
+  })
+
+  it.each([0, 50, 100])('enables the opacity slider only when backing is on and preserves opacity %s across toggles and replacements', async (backingOpacity) => {
+    const first = photo('first.jpg')
+    const second = photo('second.jpg')
+    vi.mocked(decodePreview).mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+    const user = setupUser()
+    renderEditor()
+    await upload(user, first)
+    await frame()
+    const canvas = previewCanvas()
+    const opacity = screen.getByRole<HTMLInputElement>('slider', { name: '底衬不透明度' })
+    const backing = screen.getByRole('switch', { name: '深色底衬' })
+    expect(opacity).toBeDisabled()
+    expect(opacity).toHaveValue('50')
+    backing.focus()
+    await interact(user.tab())
+    expect(opacity).not.toHaveFocus()
+    await interact(user.click(backing))
+    expect(opacity).toBeEnabled()
+    await interact(user.tab())
+    expect(opacity).toHaveFocus()
+    fireEvent.change(opacity, { target: { value: String(backingOpacity) } })
+    await frame()
+    expect(opacity).toHaveValue(String(backingOpacity))
+    expect(opacity.closest('label')?.querySelector('output')).toHaveTextContent(`${backingOpacity}%`)
+    expect(latestPreview().content).toEqual({ ...defaults, backing: true, backingOpacity })
+    expect(typeof latestPreview().content.backingOpacity).toBe('number')
+    await interact(user.click(screen.getByRole('button', { name: '导出并下载' })))
+    expect(vi.mocked(renderExport).mock.calls.at(-1)![0].content).toBe(latestPreview().content)
+    await interact(user.click(backing))
+    await frame()
+    expect(opacity).toBeDisabled()
+    expect(opacity).toHaveValue(String(backingOpacity))
+    expect(latestPreview().content).toEqual({ ...defaults, backing: false, backingOpacity })
+    expect(previewCanvas()).toBe(canvas)
+    await upload(user, second)
+    await frame()
+    const retained = screen.getByRole('slider', { name: '底衬不透明度' })
+    expect(retained).toBeDisabled()
+    expect(retained).toHaveValue(String(backingOpacity))
+    await interact(user.click(screen.getByRole('switch', { name: '深色底衬' })))
+    await frame()
+    expect(retained).toBeEnabled()
+    expect(latestPreview().content).toEqual({ ...defaults, backing: true, backingOpacity })
+    expect(latestPreview().photo).toBe(second)
+    expect(first.release).toHaveBeenCalledOnce()
+    noPalette()
+  })
+
+  it.each(['my own words', 'café 世界 👩🏽‍🚀', ''])('preserves committed user input %j on upload and export instead of restoring a random candidate', async (value) => {
+    const first = photo('first.jpg')
+    const second = photo('second.jpg')
+    const random = vi.fn(() => 0.99)
+    vi.mocked(decodePreview).mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+    const user = setupUser()
+    renderEditor({ ...style, createInitialContent: () => createIAmInitialContent(random) })
+    await upload(user, first)
+    expect(statement()).toHaveValue('whatever it takes')
+    await interact(user.clear(statement()))
+    if (value) await interact(user.type(statement(), value))
+    await interact(user.tab())
+    const expected = value.replace(/[a-z]/gu, (letter) => letter.toUpperCase())
+    await frame()
+    expect(statement()).toHaveValue(expected)
+    await upload(user, second)
+    await frame()
+    expect(statement()).toHaveValue(expected)
+    expect(latestPreview().content).toEqual({ ...defaults, statement: expected })
+    await interact(user.click(screen.getByRole('button', { name: '导出并下载' })))
+    expect(vi.mocked(renderExport).mock.calls.at(-1)![0].content.statement).toBe(expected)
+    expect(random).toHaveBeenCalledOnce()
+    expect(first.release).toHaveBeenCalledOnce()
+    noPalette()
+  })
+
   it('retains the last good I AM preview after a failed replacement and recovers without palette work', async () => {
     const first = photo()
     const recovered = photo('recovered.jpg')
@@ -512,7 +660,8 @@ describe('P08 field-driven I AM editor', () => {
     await upload(user, recovered)
     await frame()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(statement()).toHaveValue('STILL BLOOMING')
+    expect(statement()).toHaveValue('KEEP MY WORDS')
+    expect(latestPreview().content).toEqual(content)
     expect(first.release).toHaveBeenCalledOnce()
     expect([canvas.width, canvas.height]).toEqual([0, 0])
     expect(previewCanvas()).not.toBe(canvas)
@@ -549,8 +698,9 @@ describe('P08 field-driven I AM editor', () => {
     expect([oldCanvas.width, oldCanvas.height]).toEqual([0, 0])
     const canvas = previewCanvas()
     expect(canvas).not.toBe(oldCanvas)
-    expect(statement()).toHaveValue('STILL BLOOMING')
+    expect(statement()).toHaveValue('SLOGAN!')
     await frame()
+    expect(latestPreview().content.statement).toBe('SLOGAN!')
     expect([canvas.width, canvas.height]).toEqual([1365, 2048])
     expect(latestPreview().photo).toBe(second)
     const committed = { ...canvas.dataset }
@@ -624,9 +774,34 @@ describe('P08 field-driven I AM editor', () => {
     expect(latestPreview().content.title).toBe('  诗 café  ')
     expect(extractPhotoPalette).toHaveBeenCalledOnce()
     for (const [key, label] of Object.entries(exifLabels)) {
-      expect(screen.getByRole('textbox', { name: label })).toHaveValue(exif[key as keyof typeof exif])
-      expect(screen.getByRole('textbox', { name: label })).toHaveAttribute('readonly')
+      const input = screen.getByRole('textbox', { name: label })
+      expect(input).toHaveValue(exif[key as keyof typeof exif])
+      expect(input).not.toHaveAttribute('readonly')
+      expect(input).toBeEnabled()
     }
+  })
+
+  it('resets the actual Poetry title and refreshes EXIF on photo change rather than inheriting I AM preservation', async () => {
+    const first = photo('poetry-first.jpg', exif)
+    const second = photo('poetry-second.jpg', { equipment: 'NEXT CAMERA' })
+    vi.mocked(decodePreview).mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+    const user = setupUser()
+    renderEditor(poetryOfNatureStyle)
+    await upload(user, first)
+    await frame()
+    const title = screen.getByRole('textbox', { name: '标题' })
+    await interact(user.clear(title))
+    await interact(user.type(title, '  My own poem 中文  '))
+    await interact(user.selectOptions(screen.getByRole('combobox', { name: '主色块数量' }), '4'))
+    await frame()
+    expect(title).toHaveValue('  My own poem 中文  ')
+    await upload(user, second)
+    await frame()
+    expect(screen.getByRole('textbox', { name: '标题' })).toHaveValue('POETRY OF NATURE')
+    expect(latestPreview().content).toEqual({ ...poetryOfNatureStyle.defaultContent, equipment: 'NEXT CAMERA', paletteCount: 4 })
+    expect(first.release).toHaveBeenCalledOnce()
+    expect(decodePreview).toHaveBeenNthCalledWith(2, second.file, expect.any(AbortSignal))
+    expect(screen.queryByRole('slider', { name: '底衬不透明度' })).not.toBeInTheDocument()
   })
 
   it('switches I AM → Poetry → I AM with isolated fields, decoder modes, palette jobs and resources', async () => {
@@ -658,7 +833,8 @@ describe('P08 field-driven I AM editor', () => {
     const paletteSignal = vi.mocked(extractPhotoPalette).mock.calls[0]![2]
     for (const [key, label] of Object.entries(exifLabels)) {
       const input = screen.getByRole('textbox', { name: label })
-      expect(input).toHaveAttribute('readonly')
+      expect(input).not.toHaveAttribute('readonly')
+      expect(input).toBeEnabled()
       expect(input).toHaveValue(exif[key as keyof typeof exif])
     }
     expect(screen.getByRole('textbox', { name: '标题' })).toHaveValue('POETRY OF NATURE')
@@ -678,8 +854,10 @@ describe('P08 field-driven I AM editor', () => {
     expect(extractPhotoPalette).toHaveBeenCalledOnce()
     expect(latestPreview().content).toEqual(defaults)
     expect(latestPreview().palette).toEqual([])
-    expect(statement()).toHaveValue('STILL BLOOMING')
+    expect(statement()).toHaveValue('SLOGAN')
     expect(screen.getByRole('switch', { name: '深色底衬' })).not.toBeChecked()
+    expect(screen.getByRole('slider', { name: '底衬不透明度' })).toBeDisabled()
+    expect(screen.getByRole('slider', { name: '底衬不透明度' })).toHaveValue('50')
     expect(document.querySelector('#palette-status, [data-palette-colors]')).toBeNull()
     expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
     noHints()

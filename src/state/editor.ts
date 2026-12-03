@@ -62,8 +62,9 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
         }
         const field = fields?.find((candidate) => candidate.key === key)
         const previous = state.content[key]
-        // Keep only declared, valid choices; text still resets to the style default.
-        if (field && previous !== undefined && validChoice(field, previous)) content[key] = previous
+        // Session text is opt-in; photo-specific text and EXIF still reset on import.
+        if (field?.type === 'text' && field.preserveOnPhotoChange && typeof previous === 'string') content[key] = previous
+        else if (field && previous !== undefined && validChoice(field, previous)) content[key] = previous
       }
       return { ...state, photo: action.photo, content, fields, loading: false, error: null, revision: state.revision + 1 }
     }
@@ -71,7 +72,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       if (action.requestId !== state.requestId) return state
       return { ...state, loading: false, error: action.message }
     case 'edit': {
-      if (isExifManagedField(action.key) || !state.photo || !Object.hasOwn(state.content, action.key) || typeof state.content[action.key] !== 'string') return state
+      if (!state.photo || !Object.hasOwn(state.content, action.key) || typeof state.content[action.key] !== 'string') return state
       const field = state.fields?.find((candidate) => candidate.key === action.key)
       if (state.fields && field?.type !== 'text') return state
       let value = action.value
