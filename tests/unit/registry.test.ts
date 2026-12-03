@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { createStyleRegistry, getStyleEditorPath, styleRegistry } from '../../src/styles/registry'
 import { poetryOfNatureStyle } from '../../src/styles/poetry-of-nature/definition'
+import { iAmSloganStyle } from '../../src/styles/i-am-slogan/definition'
 import { testStyle } from '../fixtures/test-style'
 import { EXIF_MANAGED_FIELDS, isExifManagedField } from '../../src/lib/image/exif'
 
 describe('style registry', () => {
   it('registers the initial style with its defaults, fields and shared renderer', () => {
     const style = styleRegistry.getById('poetry-of-nature')
-    expect(styleRegistry.styles).toHaveLength(1)
+    expect(styleRegistry.styles).toHaveLength(2)
     expect(style?.name).toBe('POETRY OF NATURE')
     expect(style?.defaultContent).toMatchObject({ title: 'POETRY OF NATURE', paletteCount: 5 })
     expect(style?.render).toBe(poetryOfNatureStyle.render)
@@ -15,11 +16,50 @@ describe('style registry', () => {
     expect(getStyleEditorPath(poetryOfNatureStyle)).toBe('/editor/poetry-of-nature')
   })
 
+  it('registers I AM with exactly four editable fields and no prefix, EXIF or palette content', () => {
+    const style = styleRegistry.getById('i-am-slogan')!
+    expect(style).toBeDefined()
+    expect(style.name).toBe('I AM SLOGAN')
+    expect(style.renderingStatus).toBe('available')
+    expect(style.metadataMode).toBe('orientation-only')
+    expect(style.defaultContent).toEqual({ statement: 'STILL BLOOMING', position: 'center', watermarkScale: 100, backing: false })
+    expect(style.fields.map(({ key, type }) => ({ key, type }))).toEqual([
+      { key: 'statement', type: 'text' }, { key: 'position', type: 'select' },
+      { key: 'watermarkScale', type: 'range' }, { key: 'backing', type: 'toggle' },
+    ])
+    expect(Object.keys(style.defaultContent)).toEqual(style.fields.map(({ key }) => key))
+    expect(style.fields.find(({ key }) => key === 'statement')).toMatchObject({ maxLength: 120, normalize: expect.any(Function) })
+    expect(style.fields.find(({ key }) => key === 'position')).toMatchObject({ options: [
+      { label: '上部', value: 'upper' }, { label: '居中', value: 'center' }, { label: '下部', value: 'lower' },
+    ] })
+    expect(style.fields.find(({ key }) => key === 'watermarkScale')).toMatchObject({ min: 50, max: 150, step: 1 })
+    for (const key of ['prefix', 'title', ...EXIF_MANAGED_FIELDS, 'paletteCount', 'gps', 'latitude', 'longitude']) {
+      expect(style.defaultContent).not.toHaveProperty(key)
+      expect(style.fields.some((field) => field.key === key)).toBe(false)
+    }
+    expect(style.render).toBe(iAmSloganStyle.render)
+    expect(style.computeLayout).toBe(iAmSloganStyle.computeLayout)
+    expect(style.fonts).toBe(iAmSloganStyle.fonts)
+    expect(style.fonts).toEqual(expect.any(Function))
+    expect(getStyleEditorPath(style)).toBe('/editor/i-am-slogan')
+    expect(Object.isFrozen(style.defaultContent)).toBe(true)
+    expect(Object.isFrozen(style.fields)).toBe(true)
+    for (const field of style.fields) {
+      expect(Object.isFrozen(field)).toBe(true)
+      for (const key of ['description', 'helper', 'note', 'tooltip']) expect(field).not.toHaveProperty(key)
+    }
+    const position = style.fields.find((field) => field.type === 'select')!
+    if (position.type === 'select') {
+      expect(Object.isFrozen(position.options)).toBe(true)
+      for (const option of position.options) expect(Object.isFrozen(option)).toBe(true)
+    }
+  })
+
   it('adds an independent style without mutating the production registry', () => {
     const registry = createStyleRegistry([...styleRegistry.styles, testStyle])
-    expect(registry.styles.map(({ id }) => id)).toEqual(['poetry-of-nature', 'quiet-moments'])
+    expect(registry.styles.map(({ id }) => id)).toEqual(['poetry-of-nature', 'i-am-slogan', 'quiet-moments'])
     expect(registry.getById(testStyle.id)?.defaultContent).toEqual(testStyle.defaultContent)
-    expect(styleRegistry.styles).toHaveLength(1)
+    expect(styleRegistry.styles).toHaveLength(2)
     expect(styleRegistry.getById(testStyle.id)).toBeUndefined()
     expect(getStyleEditorPath(testStyle)).toBe('/editor/quiet-moments')
   })

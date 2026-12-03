@@ -102,6 +102,11 @@
   .editor-field input[type='range'] { accent-color: var(--accent); padding-inline: 0; background: transparent; border: 0; cursor: pointer; }
   .editor-field input:disabled { opacity: .55; cursor: not-allowed; }
   .editor-field output { float: right; font-variant-numeric: tabular-nums; }
+  .editor-toggle { grid-template-columns: minmax(0, 1fr) auto; align-items: center; min-height: 44px; cursor: pointer; }
+  .editor-toggle input[type='checkbox'] { appearance: none; width: 46px; height: 26px; min-height: 26px; margin: 0; padding: 3px; border-radius: 20px; background: #e2e5da; cursor: pointer; }
+  .editor-toggle input[type='checkbox']::before { content: ''; display: block; width: 18px; height: 18px; border-radius: 50%; background: var(--muted); transition: transform 160ms ease; }
+  .editor-toggle input[type='checkbox']:checked { background: var(--accent); border-color: var(--accent); }
+  .editor-toggle input[type='checkbox']:checked::before { transform: translateX(20px); background: #fffefb; }
 }
 
 @layer responsive {

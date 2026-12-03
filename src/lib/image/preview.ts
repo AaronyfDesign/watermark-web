@@ -52,7 +52,7 @@ export async function renderPreview(
 ): Promise<PreviewTimings> {
   signal.throwIfAborted()
   const fontStarted = performance.now()
-  const fontResources = previewFonts()
+  const fontResources = style.fonts?.() ?? previewFonts()
   await waitForFonts(fontResources.ready, signal)
   signal.throwIfAborted()
   const fontMs = performance.now() - fontStarted

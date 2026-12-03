@@ -12,6 +12,48 @@ export function installProbe(runToken) {
   const timings = { imports: [], edits: [], longTasks: [], spans: [], stages: [{ stage: 'idle', start: installedAt }] }
   const runtimeErrors = []
   const lines = []
+  // Opt-in P08 evidence: never retain source images, contexts, request bodies or credentials.
+  // Keep this off during Poetry's existing timing/heap measurements.
+  const canvasTrace = { enabled: false, operations: [], overflow: false, previewCommit: null }
+  const network = { enabled: false, since: 0, requests: [] }
+  const canvasIds = new WeakMap()
+  let nextCanvasId = 0
+  const request = (kind, value) => {
+    if (!network.enabled) return
+    const url = value instanceof Request ? value.url : String(value)
+    network.requests.push({ kind, url, start: performance.now() })
+  }
+  const fetch = window.fetch
+  window.fetch = function (...args) { request('fetch', args[0]); return fetch.apply(this, args) }
+  const open = XMLHttpRequest.prototype.open
+  XMLHttpRequest.prototype.open = function (...args) { request('xhr', args[1]); return open.apply(this, args) }
+  const beacon = navigator.sendBeacon
+  if (beacon) navigator.sendBeacon = function (...args) { request('beacon', args[0]); return beacon.apply(this, args) }
+  for (const name of ['WebSocket', 'EventSource']) {
+    if (window[name]) window[name] = new Proxy(window[name], {
+      construct(target, args, newTarget) { request(name, args[0]); return Reflect.construct(target, args, newTarget) },
+    })
+  }
+  const recordCanvas = (context, method, args) => {
+    if (!canvasTrace.enabled) return
+    if (canvasTrace.operations.length >= 128) { canvasTrace.overflow = true; return }
+    const canvas = context.canvas
+    if (!canvasIds.has(canvas)) canvasIds.set(canvas, ++nextCanvasId)
+    const transform = context.getTransform()
+    const operation = { method, canvasId: canvasIds.get(canvas), canvas: [canvas.width, canvas.height],
+      stage: phase, transform: [transform.a, transform.b, transform.c, transform.d, transform.e, transform.f],
+      fill: String(context.fillStyle), stroke: String(context.strokeStyle), lineWidth: context.lineWidth,
+      alpha: context.globalAlpha, composite: context.globalCompositeOperation,
+      args: method === 'drawImage' ? args.slice(1) : args.slice() }
+    if (method === 'drawImage') operation.source = [args[0].width ?? args[0].naturalWidth, args[0].height ?? args[0].naturalHeight]
+    if (method === 'fillText') {
+      const metrics = context.measureText(args[0])
+      Object.assign(operation, { font: context.font, align: context.textAlign, baseline: context.textBaseline,
+        metrics: { width: metrics.width, left: metrics.actualBoundingBoxLeft, right: metrics.actualBoundingBoxRight,
+          ascent: metrics.actualBoundingBoxAscent, descent: metrics.actualBoundingBoxDescent } })
+    }
+    canvasTrace.operations.push(operation)
+  }
   let pendingImport = null
   let pendingEdit = null
   let phase = 'idle'
@@ -185,7 +227,7 @@ export function installProbe(runToken) {
   for (const [name, context] of [['CanvasRenderingContext2D', window.CanvasRenderingContext2D],
     ['OffscreenCanvasRenderingContext2D', window.OffscreenCanvasRenderingContext2D]]) {
     if (!context) continue
-    for (const nameOfMethod of ['drawImage', 'fillRect', 'getImageData', 'fillText']) {
+    for (const nameOfMethod of ['drawImage', 'fillRect', 'getImageData', 'fillText', 'strokeRect']) {
       const method = context.prototype[nameOfMethod]
       context.prototype[nameOfMethod] = function (...args) {
         // Keep text evidence in this single wrapper, outside the native-call timing boundary.
@@ -194,6 +236,9 @@ export function installProbe(runToken) {
           lines.push({ text, x, y, canvas: [this.canvas.width, this.canvas.height] })
           if (lines.length > 240) lines.shift()
         }
+        recordCanvas(this, nameOfMethod, args)
+        // The extra rectangle hook must not change Poetry's recorded span set.
+        if (nameOfMethod === 'strokeRect' && !canvasTrace.enabled) return method.apply(this, args)
         const span = beginSpan(`${name}.${nameOfMethod}`)
         let outcome = 'returned'
         try { return method.apply(this, args) }
@@ -221,19 +266,32 @@ export function installProbe(runToken) {
     const button = event.target instanceof Element ? event.target.closest('.export-button') : null
     if (button && !button.disabled) stage('product-export')
   }, true)
-  document.addEventListener('input', (event) => {
-    if (!(event.target instanceof HTMLInputElement && event.target.type === 'file')) stage('product-edit')
-    if (event.target instanceof HTMLInputElement && event.target.type === 'text') {
-      pendingEdit = { value: event.target.value, start: performance.now(), bitmapCalls: counts.bitmapCalls,
+  const startEdit = (event) => {
+    const target = event.target
+    if (!(target instanceof HTMLInputElement && target.type === 'file')) stage('product-edit')
+    if ((target instanceof HTMLInputElement && target.type === 'text')
+      || (canvasTrace.enabled && target instanceof Element && target.closest('.editor-fields')
+        && (target instanceof HTMLInputElement || target instanceof HTMLSelectElement))) {
+      pendingEdit = { value: target.value, start: performance.now(), bitmapCalls: counts.bitmapCalls,
         workerCreated: counts.workerCreated,
         paletteJobBefore: document.querySelector('#palette-status')?.dataset.paletteJob ?? null,
         renderSequenceBefore: document.querySelector('canvas[data-render-sequence]')?.dataset.renderSequence ?? null }
     }
+  }
+  document.addEventListener('input', startEdit, true)
+  // Some browsers emit only change for select; do not double-start text edits.
+  document.addEventListener('change', (event) => {
+    if (canvasTrace.enabled && event.target instanceof HTMLSelectElement) startEdit(event)
+  }, true)
+  document.addEventListener('blur', (event) => {
+    if (canvasTrace.enabled && event.target instanceof HTMLInputElement && event.target.id === 'editor-text-statement'
+      && event.target.value !== event.target.value.trim()) startEdit(event)
   }, true)
   new MutationObserver((mutations) => {
     const canvas = document.querySelector('canvas[data-render-sequence]')
     const renderSequenceAfter = canvas?.dataset.renderSequence
     if (!renderSequenceAfter || !mutations.some((mutation) => mutation.target === canvas && mutation.attributeName === 'data-render-sequence')) return
+    if (canvasTrace.enabled) canvasTrace.previewCommit = { sequence: renderSequenceAfter, at: performance.now() }
     // First frame means change/drop to a new preview's DOM commit, not paint or display compositing completion.
     if (pendingImport && renderSequenceAfter !== pendingImport.renderSequenceBefore
       && document.querySelector('.photo-info')?.textContent.includes(pendingImport.name)) {
@@ -342,7 +400,19 @@ export function installProbe(runToken) {
     return objects.filter((object) => object.width > 0 && object.height > 0).map((object) => [object.width, object.height])
   }
   window.__p05 = {
-    counts, timings, lines, runtimeErrors, runToken: token, stage, ping, read, drain, longTask,
+    counts, timings, lines, runtimeErrors, runToken: token, stage, ping, read, drain, longTask, canvasTrace, network,
+    readCanvas({ cursor = 0, limit = 20 } = {}) {
+      const list = canvasTrace.operations
+      cursor = pageCursor(cursor, list.length)
+      const nextCursor = Math.min(list.length, cursor + pageLimit(limit))
+      return { runToken: token, operations: list.slice(cursor, nextCursor), nextCursor,
+        hasMore: nextCursor < list.length, overflow: canvasTrace.overflow }
+    },
+    networkReport() {
+      return { requests: network.requests.slice(), resources: performance.getEntriesByType('resource')
+        .filter((entry) => entry.startTime >= network.since)
+        .map((entry) => ({ url: entry.name, kind: entry.initiatorType, start: entry.startTime })) }
+    },
     report({ cursors = {} } = {}) {
       drainLongTasks()
       const limits = { spans: 20, stages: 20, longTasks: 20, runtimeErrors: 5 }

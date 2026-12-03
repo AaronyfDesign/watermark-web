@@ -1,3 +1,4 @@
+import { iAmSloganStyle } from './i-am-slogan/definition'
 import { poetryOfNatureStyle } from './poetry-of-nature/definition'
 import type { WatermarkStyleDefinition } from './types'
 
@@ -53,4 +54,4 @@ export function getStyleEditorPath(style: Pick<WatermarkStyleDefinition, 'id'>):
 }
 
 // Add a style definition here; the gallery and editor routes need no edits.
-export const styleRegistry = createStyleRegistry([poetryOfNatureStyle])
+export const styleRegistry = createStyleRegistry([poetryOfNatureStyle, iAmSloganStyle])

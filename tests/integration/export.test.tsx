@@ -10,6 +10,7 @@ import {
 } from '../../src/lib/image/export'
 import type { ExportRequest, ExportResult } from '../../src/lib/image/export'
 import { poetryOfNatureStyle as style } from '../../src/styles/poetry-of-nature/definition'
+import { iAmSloganStyle } from '../../src/styles/i-am-slogan/definition'
 import { testStyle } from '../fixtures/test-style'
 import { collectUiMicrocopyViolations, uiMicrocopyRules } from '../assertions/ui-microcopy'
 
@@ -272,6 +273,77 @@ describe('export controls and real dimension/filename utilities', () => {
     expect(qualityControl()).toBeEnabled()
     expect(screen.queryByText(/请勿重复提交/)).not.toBeInTheDocument()
     expect(receipt()).toHaveTextContent('已生成并发起下载')
+  })
+})
+
+describe('P08 I AM shared export panel', () => {
+  describe.each(['image/jpeg', 'image/png'] as const)('%s', (format) => {
+    it.each(scaleCases)('exports unframed original photo pixels at $scale% with no palette', async ({ scale, width, height }) => {
+      const content = Object.freeze({ statement: '我的世界 🌱 STILL BLOOMING', position: 'lower', watermarkScale: 150, backing: true })
+      const initial = props({ style: iAmSloganStyle, content, palette: Object.freeze([]) })
+      const user = userEvent.setup()
+      render(<ExportPanel {...initial} />)
+      expect(exportButton()).toBeEnabled()
+      expect(renderMock).not.toHaveBeenCalled()
+      expect(within(scaleControl()).getAllByRole('option').map((option) => option.getAttribute('value'))).toEqual(['100', '75', '50', '25'])
+      expect(qualityControl()).toHaveValue('92')
+      fireEvent.change(qualityControl(), { target: { value: '73' } })
+      await user.selectOptions(scaleControl(), String(scale))
+      await user.selectOptions(formatControl(), format)
+      if (format === 'image/png') expect(qualityControl()).toBeDisabled()
+      else expect(qualityControl()).toBeEnabled()
+      expect(qualityControl()).toHaveValue('73')
+      expect(exportDimensions(initial.photo!.original, scale)).toEqual({ width, height })
+      expect(iAmSloganStyle.computeLayout(width, height).canvas).toEqual({ width, height })
+      expect(iAmSloganStyle.computeLayout(width, height).photo).toEqual({ x: 0, y: 0, width, height })
+      expect(screen.getByText('照片区域').nextElementSibling).toHaveTextContent(`${width} × ${height} px`)
+      expect(screen.queryByText('含白框最终尺寸')).not.toBeInTheDocument()
+      expectNoHints()
+      await clickExport()
+      const { request, signal } = job()
+      expect(renderMock).toHaveBeenCalledOnce()
+      expect(request).toEqual({
+        file: initial.photo!.file, original: initial.photo!.original, style: iAmSloganStyle,
+        content, palette: [], options: { scale, format, quality: 73 },
+      })
+      expect(request.content).toBe(content)
+      expect(request.palette).toBe(initial.palette)
+      expect(request.style.render).toBe(iAmSloganStyle.render)
+      expect(request.style.computeLayout).toBe(iAmSloganStyle.computeLayout)
+      expect(request).not.toHaveProperty('metadata')
+      expect(request).not.toHaveProperty('bitmap')
+      const extension = format === 'image/jpeg' ? 'jpg' : 'png'
+      expect(downloadMock).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), `original-i-am-slogan-${scale}pct.${extension}`, signal)
+      expect(receipt()).toHaveAttribute('data-export-photo', `${width}x${height}`)
+      expect(receipt()).toHaveAttribute('data-export-canvas', `${width}x${height}`)
+      expect(receipt()).toHaveAttribute('data-export-format', format)
+      expect(initial.photo!.release).not.toHaveBeenCalled()
+    })
+  })
+
+  it.each([
+    { statement: 'A NEW STATEMENT' }, { position: 'upper' }, { watermarkScale: 50 }, { backing: true },
+  ])('invalidates an in-flight export when I AM content changes: %j', async (change) => {
+    const pending = deferred<ExportResult>()
+    renderMock.mockReturnValueOnce(pending.promise)
+    const initial = props({ style: iAmSloganStyle, content: iAmSloganStyle.defaultContent, palette: Object.freeze([]) })
+    const view = render(<ExportPanel {...initial} />)
+    await clickExport()
+    const old = job()
+    const nextContent = Object.freeze({ ...initial.content, ...change })
+    view.rerender(<ExportPanel {...initial} content={nextContent} />)
+    expect(old.signal.aborted).toBe(true)
+    expect(exportButton()).toBeDisabled()
+    await act(async () => pending.resolve(exportResult(old.request)))
+    expect(downloadMock).not.toHaveBeenCalled()
+    expect(receipt()).not.toBeInTheDocument()
+    expect(exportButton()).toBeEnabled()
+    await clickExport()
+    expect(job(1).request.content).toBe(nextContent)
+    expect(job(1).request.palette).toBe(initial.palette)
+    expect(job(1).request.style).toBe(iAmSloganStyle)
+    expect(downloadMock).toHaveBeenCalledOnce()
+    expect(initial.content).toEqual(iAmSloganStyle.defaultContent)
   })
 })
 
