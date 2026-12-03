@@ -1,5 +1,5 @@
 import type { WatermarkStyleDefinition } from '../types'
-import thumbnail from './sample.svg'
+import thumbnail from './cover.webp'
 import { poetryOfNatureDefaultContent } from './content'
 import { poetryOfNatureFields } from './fields'
 import { computePoetryOfNatureLayout } from './layout'
@@ -10,7 +10,8 @@ export const poetryOfNatureStyle = {
   name: 'POETRY OF NATURE',
   subtitle: '自然成诗',
   thumbnail,
-  thumbnailAlt: '自然成诗风格示意：暖白画框中的绿色山野插画，上方为标题，下方为五个等宽色块。',
+  thumbnailDimensions: { width: 1447, height: 2570 },
+  thumbnailAlt: '自然成诗风格示意：暖白画框中的完整竖幅照片，上方为标题与拍摄时间，下方为五个主色块、机型与参数。',
   defaultContent: poetryOfNatureDefaultContent,
   fields: poetryOfNatureFields,
   renderingStatus: 'available',

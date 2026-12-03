@@ -16,7 +16,8 @@ export function StyleCard({ style }: StyleCardProps) {
           aria-label={`使用此风格：${style.name}`}
         >
           <figure className="style-visual">
-            <img className="style-sample" src={style.thumbnail} alt={style.thumbnailAlt} width="848" height="756" />
+            <img className="style-sample" src={style.thumbnail} alt={style.thumbnailAlt}
+              width={style.thumbnailDimensions?.width} height={style.thumbnailDimensions?.height} />
           </figure>
           <div className="style-details">
             <h2>{style.name}</h2>

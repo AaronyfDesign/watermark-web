@@ -77,6 +77,7 @@ export interface WatermarkStyleDefinition {
   readonly name: string
   readonly subtitle: string
   readonly thumbnail: string
+  readonly thumbnailDimensions?: { readonly width: number; readonly height: number }
   readonly thumbnailAlt: string
   readonly defaultContent: StyleContent
   readonly fields: readonly FieldDefinition[]

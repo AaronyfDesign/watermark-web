@@ -13,8 +13,8 @@ coverage/
 /docs/references/
 /tests/fixtures/photos/
 
-# No photographic binaries anywhere in the public tree. Add a narrowly scoped
-# exception only for reviewed, explicitly synthetic assets if ever needed.
+# No photographic binaries except the reviewed, authorized, metadata-free cover.
+# Original photographs and intermediate renders must remain private.
 *.jpg
 *.jpeg
 *.png
@@ -27,6 +27,7 @@ coverage/
 *.arw
 *.cr2
 *.dng
+!/src/styles/poetry-of-nature/cover.webp
 
 # Fixtures are reproducible TypeScript generators, not checked-in image binaries.
 /tests/fixtures/*

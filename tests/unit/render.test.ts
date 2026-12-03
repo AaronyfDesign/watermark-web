@@ -566,6 +566,18 @@ describe('P02 shared Canvas rendering', () => {
     expect(drawn).not.toMatch(/GPS|latitude|longitude|coordinates|location|经纬|坐标/iu)
   })
 
+  it('never adds the static cover author or shooting data to user renders', async () => {
+    const { request, recorder } = createRequest(1365, 2048)
+    await poetryOfNatureStyle.render({
+      ...request, content: { ...sampleContent, credit: '©️丁满', author: '丁满' },
+    })
+    const drawn = recorder.texts.map(({ text }) => text).join('')
+    expect(drawn).not.toMatch(/丁满|©|2026\.11\.29|ISO640/u)
+    expect(drawn).toContain('2026.12.02 09:30:00')
+    expect(drawn).toContain('ISO5000')
+    expect(Object.keys(request.layout.text)).toEqual(['title', 'photographedAt', 'equipment', 'parameters'])
+  })
+
   it('isolates all drawing state and restores the caller state after success', async () => {
     const { request, recorder } = createRequest()
     await poetryOfNatureStyle.render(request)

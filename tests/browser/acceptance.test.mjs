@@ -20,9 +20,11 @@ const editorLink = `a[href="${galleryPath}editor/poetry-of-nature"]`
 const EXIF_KEYS = ['photographedAt', 'equipment', 'focalLength', 'aperture', 'shutterSpeed', 'iso']
 const run = process.env.ACCEPTANCE_RUN ?? 'development'
 assert.match(run, /^[a-z0-9-]+$/u)
-const evidence = resolve('coordination/p07-evidence', run)
+const phase = process.env.ACCEPTANCE_PHASE ?? 'P07'
+assert.match(phase, /^P\d{2}$/u)
+const evidence = resolve(`coordination/${phase.toLowerCase()}-evidence`, run)
 const downloads = process.env.ACCEPTANCE_DOWNLOADS ?? join(homedir(), 'Downloads')
-const report = { phase: 'P07', base, run, started: new Date().toISOString(), checks: [], commands: [], samples: [], cycles: [], imports: [], health: [], screenshots: [], uiChecks: [] }
+const report = { phase, base, run, started: new Date().toISOString(), checks: [], commands: [], samples: [], cycles: [], imports: [], health: [], screenshots: [], uiChecks: [] }
 let disconnected = null
 let lastState = null
 let activeCheck = 'setup'
@@ -76,11 +78,58 @@ async function noUiHints(label) {
 async function paletteMessage() {
   return evaluate('document.querySelector(`.palette-settings [role=status]`)?.textContent ?? null')
 }
+async function verifyGalleryCover(label) {
+  await wait('Array.from(document.querySelectorAll(`.style-sample`)).every(img => img.complete && img.naturalWidth > 0)')
+  const cards = await evaluate(`Array.from(document.querySelectorAll('.style-card'), card => {
+    const img = card.querySelector('img'), box = img.getBoundingClientRect(), frame = img.closest('figure').getBoundingClientRect();
+    return { title:card.querySelector('h2').textContent, src:img.currentSrc,
+      width:img.naturalWidth, height:img.naturalHeight, fit:getComputedStyle(img).objectFit,
+      declared:[img.getAttribute('width'),img.getAttribute('height')],
+      box:{x:box.x,y:box.y,width:box.width,height:box.height},
+      frame:{x:frame.x,y:frame.y,width:frame.width,height:frame.height} };
+  })`)
+  assert.ok(cards.length > 0)
+  for (const card of cards) {
+    assert.ok(card.width > 0 && card.height > 0, `Unloaded card: ${card.title}`)
+    assert.notEqual(card.fit, 'cover', `Cropped card: ${card.title}`)
+    assert.ok(Math.abs(card.box.width / card.box.height - card.width / card.height) < 0.002, `Distorted card: ${card.title}`)
+    assert.ok(card.box.x >= card.frame.x && card.box.y >= card.frame.y - 3)
+    assert.ok(card.box.x + card.box.width <= card.frame.x + card.frame.width + 1)
+    assert.ok(card.box.y + card.box.height <= card.frame.y + card.frame.height + 1)
+  }
+  const poetry = cards.find(card => card.title === 'POETRY OF NATURE')
+  assert.ok(poetry)
+  assert.match(poetry.src, /\/cover(?:-[\w-]+)?\.webp$/u)
+  assert.deepEqual([poetry.width, poetry.height], [1447, 2570])
+  assert.deepEqual(poetry.declared, ['1447', '2570'])
+  assert.equal(poetry.fit, 'contain')
+  const delivered = await evaluate(`(async()=>{const r=await fetch(${JSON.stringify(poetry.src)});const b=await r.arrayBuffer();return {status:r.status,type:r.headers.get('content-type'),bytes:b.byteLength,sha256:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),v=>v.toString(16).padStart(2,'0')).join('')}})()`)
+  assert.equal(delivered.status, 200)
+  assert.match(delivered.type, /^image\/webp/u)
+  const approved = await readFile(new URL('../../src/styles/poetry-of-nature/cover.webp', import.meta.url))
+  assert.equal(delivered.bytes, approved.length)
+  assert.equal(delivered.sha256, createHash('sha256').update(approved).digest('hex'))
+  report.coverChecks ??= []
+  report.coverChecks.push({ label, cards, delivered })
+  await save()
+}
+async function verifyEditorCover() {
+  await wait('!!document.querySelector(`.summary-preview img`)?.complete && document.querySelector(`.summary-preview img`)?.naturalWidth > 0')
+  const image = await evaluate(`(()=>{const img=document.querySelector('.summary-preview img'),r=img.getBoundingClientRect();return {width:img.naturalWidth,height:img.naturalHeight,ratio:r.width/r.height,fit:getComputedStyle(img).objectFit,src:img.currentSrc}})()`)
+  assert.deepEqual([image.width, image.height], [1447, 2570])
+  assert.ok(Math.abs(image.ratio - image.width / image.height) < 0.002)
+  assert.notEqual(image.fit, 'cover')
+  assert.match(image.src, /\/cover(?:-[\w-]+)?\.webp$/u)
+}
 async function snapshot(name, capture = false) {
   const state = await action({ action: 'snapshot', interactive: true })
   await writeFile(join(evidence, `${name}.json`), JSON.stringify(state, null, 2))
   await noUiHints(`snapshot: ${name}`)
-  if (!capture) return
+  if (name.endsWith('editor-empty')) await verifyEditorCover()
+  if (!capture) {
+    if (name.endsWith('gallery')) await verifyGalleryCover(name)
+    return
+  }
   // CatDesk capture temporarily uses host bounds; repeating identical viewport
   // parameters can be cached. Trigger a real resize, restore the exact target,
   // then verify CSS geometry and the unmodified PNG (including full-page height).
@@ -100,6 +149,7 @@ async function snapshot(name, capture = false) {
     assert.ok(region.width > 0 && region.height > 0, `Empty layout region at ${name}: ${region.className}`)
     assert.ok(region.x >= 0 && region.x + region.width <= viewport.width + 1, `Clipped region at ${name}: ${region.className}`)
   }
+  if (name.endsWith('gallery')) await verifyGalleryCover(name)
   // Capture the current CatDesk WEB page, not the OS desktop or only the canvas.
   // Keep the raw response so a changed CLI protocol cannot silently lose evidence.
   const target = join(evidence, `${name}.png`)
@@ -244,6 +294,7 @@ async function canvasText(source, title, dimensions) {
   const expected = title.toUpperCase() + `PHOTOGRAPHED IN : ${content.photographedAt || 'YYYY.MM.DD HH:mm:ss'}`
     + content.equipment + ['focalLength', 'aperture', 'shutterSpeed', 'iso'].map((key) => content[key]).filter(Boolean).join('\u2002\u2002\u2002')
   assert.equal(frame.map((line) => line.text).join(''), expected, 'Canvas text differs from source EXIF')
+  assert.ok(frame.every(line => !/丁满|©/u.test(line.text)), 'Static cover credit leaked into a user preview/export')
   return frame
 }
 async function upload(source) {
@@ -340,6 +391,7 @@ await test('P07 actual integrated-browser acceptance', { timeout: 1_800_000 }, a
   try { await rename(evidence, archive); report.previousEvidence = archive }
   catch (error) { if (error.code !== 'ENOENT') throw error }
   await mkdir(evidence, { recursive: true })
+  await copyFile(new URL('../../src/styles/poetry-of-nature/cover.webp', import.meta.url), join(evidence, 'final-cover.webp'))
   report.testIdentity = Object.fromEntries(await Promise.all(['acceptance.test.mjs', 'probe.mjs', 'fixtures.mjs', '../assertions/ui-microcopy.ts'].map(async (name) =>
     [name, createHash('sha256').update(await readFile(new URL(name, import.meta.url))).digest('hex')])))
   fixtureRoot = await mkdtemp(join(tmpdir(), 'watermark-p07-sources-'))

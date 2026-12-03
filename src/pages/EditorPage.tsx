@@ -116,7 +116,8 @@ export function EditorPage({ style }: { readonly style: WatermarkStyleDefinition
           {state.photo ? <div className="summary-content editor-fields">
             <h2>照片设置</h2>
             {style.fields.filter((field) => field !== paletteField).map((field) => field.type === 'select' ? renderSelect(field) : renderText(field))}
-          </div> : <div className="summary-preview"><img src={style.thumbnail} alt={style.thumbnailAlt} width="848" height="756" /></div>}
+          </div> : <div className="summary-preview"><img src={style.thumbnail} alt={style.thumbnailAlt}
+            width={style.thumbnailDimensions?.width} height={style.thumbnailDimensions?.height} /></div>}
           {paletteField && <div id="palette-status" className="summary-content palette-settings"
             data-palette-status={palette.status} data-palette-colors={JSON.stringify(palette.colors)}
             data-palette-count={palette.count} data-palette-job={palette.job} data-palette-mode={palette.mode ?? ''}
