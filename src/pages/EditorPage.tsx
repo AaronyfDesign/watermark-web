@@ -209,7 +209,7 @@ function StyleEditor({ style }: { readonly style: WatermarkStyleDefinition }) {
         return <label className="editor-field" htmlFor={id} key={field.key}>
           <span><span id={`${id}-label`}>{field.label}</span><output htmlFor={id}>{state.content[field.key]}{field.unit}</output></span>
           <input id={id} type="range" min={field.min} max={field.max} step={field.step} value={Number(state.content[field.key])}
-            disabled={!available || !state.photo || isExifManagedField(field.key)} aria-labelledby={`${id}-label`}
+            disabled={!available || !state.photo || isExifManagedField(field.key) || (field.enabledBy !== undefined && state.content[field.enabledBy] !== true)} aria-labelledby={`${id}-label`}
             onChange={(event) => dispatch({ type: 'select', key: field.key, value: event.currentTarget.valueAsNumber })} />
         </label>
       }

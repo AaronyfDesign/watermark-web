@@ -33,7 +33,7 @@ vi.mock('../../src/lib/palette/use-palette', async (importOriginal) => {
 })
 vi.mock('../../src/lib/palette/photo-palette', () => ({ extractPhotoPalette: vi.fn() }))
 
-const defaults = { statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false }
+const defaults = { statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50 }
 const exif = { photographedAt: '2026.12.02 09:30:05', equipment: 'NIKON Z 8', focalLength: '61mm', aperture: 'f/5.0', shutterSpeed: '1/50', iso: 'ISO5000' }
 const exifLabels = { photographedAt: '拍摄时间', equipment: '器材名称', focalLength: '焦距', aperture: '光圈', shutterSpeed: '快门', iso: 'ISO' }
 const colors = Object.freeze(['#123456', '#345678', '#56789a', '#789abc', '#9abcde'])
@@ -173,8 +173,8 @@ afterEach(() => {
 })
 
 describe('P08 field-driven I AM editor', () => {
-  it('imports orientation only, rejects polluted EXIF content, and exposes exactly four controls without a palette hook', async () => {
-    const metadata = Object.freeze({ ...exif, title: 'forged title', statement: 'forged statement', position: 'lower', watermarkScale: 150, backing: true, paletteCount: 4, GPSLatitude: 42, XMP: 'private' })
+  it('imports orientation only, rejects polluted EXIF content, and exposes exactly five controls without a palette hook', async () => {
+    const metadata = Object.freeze({ ...exif, title: 'forged title', statement: 'forged statement', position: 'lower', watermarkScale: 150, backing: true, backingOpacity: 100, paletteCount: 4, GPSLatitude: 42, XMP: 'private' })
     const image = photo('private-exif.jpg', metadata)
     const pending = deferred<PhotoPaletteResult>()
     vi.mocked(extractPhotoPalette).mockReturnValue(pending.promise)
@@ -187,7 +187,7 @@ describe('P08 field-driven I AM editor', () => {
     expect(decodePreview).toHaveBeenCalledExactlyOnceWith(image.file, expect.any(AbortSignal), 'orientation-only')
     expect(vi.mocked(decodePreview).mock.calls[0]).toHaveLength(3)
     const controls = screen.getByRole('complementary', { name: '照片设置' }).querySelector('.editor-fields')!
-    expect(controls.querySelectorAll('input, select')).toHaveLength(4)
+    expect(controls.querySelectorAll('input, select')).toHaveLength(5)
     expect(statement()).toHaveAttribute('id', 'editor-text-statement')
     expect(statement()).toHaveAttribute('maxlength', '120')
     expect(statement()).toHaveValue('SLOGAN')
@@ -208,9 +208,16 @@ describe('P08 field-driven I AM editor', () => {
     expect(backing).toHaveAttribute('id', 'editor-toggle-backing')
     expect(backing).toHaveAttribute('type', 'checkbox')
     expect(backing).not.toBeChecked()
-    expect(screen.queryByRole('slider', { name: '底衬不透明度' })).not.toBeInTheDocument()
+    const opacity = screen.getByRole('slider', { name: '底衬不透明度' })
+    expect(opacity).toHaveAttribute('id', 'editor-range-backingOpacity')
+    expect(opacity).toHaveAttribute('min', '0')
+    expect(opacity).toHaveAttribute('max', '100')
+    expect(opacity).toHaveAttribute('step', '1')
+    expect(opacity).toHaveValue('50')
+    expect(opacity.closest('label')?.querySelector('output')).toHaveTextContent('50%')
+    expect(opacity).toBeDisabled()
     for (const control of [statement(), position, size, backing]) expect(control).toBeEnabled()
-    for (const control of [statement(), position, size, backing]) {
+    for (const control of [statement(), position, size, backing, opacity]) {
       expect(control.closest('label')).toHaveAttribute('for', control.id)
       expect(control).not.toHaveAccessibleDescription()
       expect(control).not.toHaveAttribute('aria-describedby')
@@ -555,6 +562,54 @@ describe('P08 field-driven I AM editor', () => {
     })
   })
 
+  it.each([0, 50, 100])('enables the opacity slider only when backing is on and preserves opacity %s across toggles and replacements', async (backingOpacity) => {
+    const first = photo('first.jpg')
+    const second = photo('second.jpg')
+    vi.mocked(decodePreview).mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+    const user = setupUser()
+    renderEditor()
+    await upload(user, first)
+    await frame()
+    const canvas = previewCanvas()
+    const opacity = screen.getByRole<HTMLInputElement>('slider', { name: '底衬不透明度' })
+    const backing = screen.getByRole('switch', { name: '深色底衬' })
+    expect(opacity).toBeDisabled()
+    expect(opacity).toHaveValue('50')
+    backing.focus()
+    await interact(user.tab())
+    expect(opacity).not.toHaveFocus()
+    await interact(user.click(backing))
+    expect(opacity).toBeEnabled()
+    await interact(user.tab())
+    expect(opacity).toHaveFocus()
+    fireEvent.change(opacity, { target: { value: String(backingOpacity) } })
+    await frame()
+    expect(opacity).toHaveValue(String(backingOpacity))
+    expect(opacity.closest('label')?.querySelector('output')).toHaveTextContent(`${backingOpacity}%`)
+    expect(latestPreview().content).toEqual({ ...defaults, backing: true, backingOpacity })
+    expect(typeof latestPreview().content.backingOpacity).toBe('number')
+    await interact(user.click(screen.getByRole('button', { name: '导出并下载' })))
+    expect(vi.mocked(renderExport).mock.calls.at(-1)![0].content).toBe(latestPreview().content)
+    await interact(user.click(backing))
+    await frame()
+    expect(opacity).toBeDisabled()
+    expect(opacity).toHaveValue(String(backingOpacity))
+    expect(latestPreview().content).toEqual({ ...defaults, backing: false, backingOpacity })
+    expect(previewCanvas()).toBe(canvas)
+    await upload(user, second)
+    await frame()
+    const retained = screen.getByRole('slider', { name: '底衬不透明度' })
+    expect(retained).toBeDisabled()
+    expect(retained).toHaveValue(String(backingOpacity))
+    await interact(user.click(screen.getByRole('switch', { name: '深色底衬' })))
+    await frame()
+    expect(retained).toBeEnabled()
+    expect(latestPreview().content).toEqual({ ...defaults, backing: true, backingOpacity })
+    expect(latestPreview().photo).toBe(second)
+    expect(first.release).toHaveBeenCalledOnce()
+    noPalette()
+  })
+
   it.each(['my own words', 'café 世界 👩🏽‍🚀', ''])('preserves committed user input %j on upload and export instead of restoring a random candidate', async (value) => {
     const first = photo('first.jpg')
     const second = photo('second.jpg')
@@ -801,7 +856,8 @@ describe('P08 field-driven I AM editor', () => {
     expect(latestPreview().palette).toEqual([])
     expect(statement()).toHaveValue('SLOGAN')
     expect(screen.getByRole('switch', { name: '深色底衬' })).not.toBeChecked()
-    expect(screen.queryByRole('slider', { name: '底衬不透明度' })).not.toBeInTheDocument()
+    expect(screen.getByRole('slider', { name: '底衬不透明度' })).toBeDisabled()
+    expect(screen.getByRole('slider', { name: '底衬不透明度' })).toHaveValue('50')
     expect(document.querySelector('#palette-status, [data-palette-colors]')).toBeNull()
     expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
     noHints()

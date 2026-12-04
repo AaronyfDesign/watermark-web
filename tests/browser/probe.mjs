@@ -120,7 +120,31 @@ export function installProbe(runToken) {
     bitmap: window.createImageBitmap, offscreen: window.OffscreenCanvas, worker: window.Worker, image: window.Image,
     createURL: URL.createObjectURL, revokeURL: URL.revokeObjectURL,
   }
-  URL.createObjectURL = function (...args) { const url = native.createURL.apply(this, args); urls.add(url); return url }
+  // Opt-in per-action identity. Hash the actual emitted Blob, not a guessed
+  // filename or receipt; never retain Blob/ArrayBuffer objects after settlement.
+  let downloadCapture = null
+  URL.createObjectURL = function (...args) {
+    const url = native.createURL.apply(this, args)
+    urls.add(url)
+    const blob = args[0], capture = downloadCapture
+    if (capture && blob instanceof Blob && !(blob instanceof File) && /^image\/(jpeg|png)$/u.test(blob.type)) {
+      const record = { id: capture.id, url, size: blob.size, format: blob.type, filename: null }
+      capture.records.push(record)
+      capture.pending.push(blob.arrayBuffer().then((bytes) => crypto.subtle.digest('SHA-256', bytes))
+        .then((digest) => { record.hash = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, '0')).join('') })
+        .catch((error) => { record.error = String(error) }))
+    }
+    return url
+  }
+  const anchorClick = HTMLAnchorElement.prototype.click
+  HTMLAnchorElement.prototype.click = function (...args) {
+    const record = downloadCapture?.records.find((entry) => entry.url === this.href)
+    if (record && this.download) {
+      if (record.filename !== null) record.error = 'Repeated download click for one Blob'
+      record.filename = this.download
+    }
+    return anchorClick.apply(this, args)
+  }
   URL.revokeObjectURL = function (url) { urls.delete(url); return native.revokeURL.call(this, url) }
   if (native.bitmap) {
     window.createImageBitmap = function (...args) {
@@ -401,6 +425,16 @@ export function installProbe(runToken) {
   }
   window.__p05 = {
     counts, timings, lines, runtimeErrors, runToken: token, stage, ping, read, drain, longTask, canvasTrace, network,
+    beginDownload(id) {
+      if (downloadCapture || typeof id !== 'string' || !id) throw new Error('Invalid/overlapping download capture')
+      downloadCapture = { id, records: [], pending: [] }
+    },
+    async finishDownload() {
+      const capture = downloadCapture
+      if (!capture) throw new Error('No armed download capture')
+      try { await Promise.all(capture.pending); return capture.records }
+      finally { downloadCapture = null }
+    },
     readCanvas({ cursor = 0, limit = 20 } = {}) {
       const list = canvasTrace.operations
       cursor = pageCursor(cursor, list.length)

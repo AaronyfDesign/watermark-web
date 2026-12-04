@@ -18,7 +18,9 @@ export const iAmSloganStyle = {
     ] },
     { key: 'watermarkScale', label: '水印大小', type: 'range', min: 50, max: 150, step: 1, unit: '%' },
     { key: 'backing', label: '深色底衬', type: 'toggle' },
+    { key: 'backingOpacity', label: '底衬不透明度', type: 'range', min: 0, max: 100, step: 1, unit: '%', enabledBy: 'backing' },
   ],
   renderingStatus: 'available', metadataMode: 'orientation-only', fonts: sloganFonts,
+  exportRaster: 'readback',
   computeLayout: computeIAmSloganLayout, render: renderIAmSlogan,
 } as const satisfies WatermarkStyleDefinition

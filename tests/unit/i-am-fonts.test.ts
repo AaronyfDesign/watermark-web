@@ -8,7 +8,7 @@ import type { FontResources, WatermarkRenderer, WatermarkStyleDefinition } from 
 import { testStyle } from '../fixtures/test-style'
 
 vi.mock('../../src/lib/image/decode', () => ({ decodeOriginal: vi.fn() }))
-const content = Object.freeze({ statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false })
+const content = Object.freeze({ statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50 })
 const palette: readonly string[] = Object.freeze([])
 const photo: LoadedPhoto = {
   file: new File([], 'slogan.jpg'), bitmap: {} as ImageBitmap,

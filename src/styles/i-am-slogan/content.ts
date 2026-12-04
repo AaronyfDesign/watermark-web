@@ -22,7 +22,7 @@ export function normalizeStatement(value: string): string {
 export const INITIAL_STATEMENTS = ['SLOGAN', 'DEFAULT', 'whatever it takes'] as const
 
 export const iAmSloganDefaultContent = Object.freeze({
-  statement: INITIAL_STATEMENTS[0], position: 'center', watermarkScale: 100, backing: false,
+  statement: INITIAL_STATEMENTS[0], position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50,
 })
 
 /** Called only when a new editor session is initialized, never by imports or drawing. */

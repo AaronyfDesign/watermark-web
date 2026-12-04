@@ -18,16 +18,17 @@ vi.mock('../../src/lib/image/export', async (importOriginal) => ({
 }))
 vi.mock('../../src/lib/palette/use-palette', () => ({ usePhotoPalette: vi.fn(() => { throw new Error('No palette hook may mount') }) }))
 
-// An independent four-field definition proves the shared editor does not branch on a style ID.
+// An independent five-field definition proves the shared editor does not branch on a style ID.
 const normalize = (value: string) => value.replace(/[a-z]/gu, (letter) => letter.toUpperCase()).replace(/\s+/gu, ' ').trim().slice(0, 120)
 const style: WatermarkStyleDefinition = {
   ...testStyle, id: 'independent-slogan', renderingStatus: 'available', metadataMode: 'orientation-only',
-  defaultContent: { statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false },
+  defaultContent: { statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50 },
   fields: [
     { key: 'statement', type: 'text', label: '宣言', maxLength: 120, normalize, preserveOnPhotoChange: true },
     { key: 'position', type: 'select', label: '位置', options: ['upper', 'center', 'lower'].map((value) => ({ label: value, value })) },
     { key: 'watermarkScale', type: 'range', label: '水印大小', min: 50, max: 150, step: 1, unit: '%' },
     { key: 'backing', type: 'toggle', label: '深色底衬' },
+    { key: 'backingOpacity', type: 'range', label: '底衬不透明度', min: 0, max: 100, step: 1, unit: '%', enabledBy: 'backing' },
   ],
 }
 let image: LoadedPhoto
@@ -420,6 +421,36 @@ describe('P08 shared editor input and capability wiring', () => {
     expect(screen.getByRole('textbox', { name: 'Caption' })).toHaveValue('  Keep café 中文  ')
     expect(latest()[2]).toEqual({ ...definition.defaultContent, caption: '  Keep café 中文  ' })
     expect(image.release).toHaveBeenCalledOnce()
+    noPalette()
+  })
+
+  it.each([0, 50, 100])('wires declared range dependency and opacity %s through the independent style preview and export', async (backingOpacity) => {
+    const user = userEvent.setup()
+    render(<MemoryRouter><EditorPage style={style} /></MemoryRouter>)
+    await upload()
+    const opacity = screen.getByRole('slider', { name: '底衬不透明度' })
+    const toggle = screen.getByRole('switch', { name: '深色底衬' })
+    expect(opacity).toBeDisabled()
+    expect(opacity).toHaveValue('50')
+    expect(opacity).toHaveAttribute('min', '0')
+    expect(opacity).toHaveAttribute('max', '100')
+    expect(opacity).toHaveAttribute('step', '1')
+    expect(screen.getByRole('slider', { name: '水印大小' })).toBeEnabled()
+    await user.click(toggle)
+    expect(opacity).toBeEnabled()
+    fireEvent.change(opacity, { target: { value: String(backingOpacity) } })
+    await waitFor(() => expect(latest()[2]).toEqual({ ...style.defaultContent, backing: true, backingOpacity }))
+    expect(typeof latest()[2].backingOpacity).toBe('number')
+    await user.click(screen.getByRole('button', { name: '导出并下载' }))
+    expect(vi.mocked(renderExport).mock.calls.at(-1)![0].content).toBe(latest()[2])
+    await user.click(toggle)
+    expect(opacity).toBeDisabled()
+    expect(opacity).toHaveValue(String(backingOpacity))
+    await waitFor(() => expect(latest()[2]).toEqual({ ...style.defaultContent, backing: false, backingOpacity }))
+    await user.click(toggle)
+    expect(opacity).toBeEnabled()
+    expect(opacity).toHaveValue(String(backingOpacity))
+    expect(decodePreview).toHaveBeenCalledOnce()
     noPalette()
   })
 

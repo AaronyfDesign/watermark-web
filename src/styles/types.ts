@@ -28,6 +28,7 @@ export type FieldDefinition = BaseFieldDefinition &
         readonly max: number
         readonly step: number
         readonly unit?: string
+        readonly enabledBy?: string
       }
     | { readonly type: 'toggle' }
   )
@@ -95,6 +96,8 @@ export interface WatermarkStyleDefinition {
   readonly renderingStatus: 'planned' | 'available'
   readonly metadataMode?: 'exif' | 'orientation-only'
   readonly fonts?: () => FontResources
+  /** Export-only readback raster opt-in; absent preserves the browser default. */
+  readonly exportRaster?: 'readback'
   readonly computeLayout: (photoWidth: number, photoHeight: number) => WatermarkLayout
   readonly render: WatermarkRenderer
 }
