@@ -53,14 +53,18 @@ export function validateExportCanvas(size: Dimensions): void {
 }
 
 type ExportCanvas = HTMLCanvasElement | OffscreenCanvas
-function createCanvas(size: Dimensions): { canvas: ExportCanvas; context: RenderContext['context']; path: ExportResult['path'] } {
+function createCanvas(size: Dimensions, raster: WatermarkStyleDefinition['exportRaster']): { canvas: ExportCanvas; context: RenderContext['context']; path: ExportResult['path'] } {
   let canvas: ExportCanvas | undefined
   try {
+    // Opt in per style: I AM needs stable fractional glyph/alpha coverage across
+    // identical exports. Other styles retain their existing raster/preview match.
+    const settings: CanvasRenderingContext2DSettings | undefined = raster === 'readback'
+      ? { willReadFrequently: true } : undefined
     // Probe capability on 1px, before allocating the requested large buffer.
     if (typeof OffscreenCanvas === 'function' && typeof OffscreenCanvas.prototype.convertToBlob === 'function') {
       try {
         canvas = new OffscreenCanvas(1, 1)
-        const context = canvas.getContext('2d')
+        const context = settings ? canvas.getContext('2d', settings) : canvas.getContext('2d')
         if (context) {
           canvas.width = size.width; canvas.height = size.height
           return { canvas, context, path: 'offscreen' }
@@ -74,7 +78,7 @@ function createCanvas(size: Dimensions): { canvas: ExportCanvas; context: Render
     canvas = fallback
     if (typeof fallback.toBlob !== 'function') throw new Error('当前浏览器没有可用的 Blob 图片编码接口。')
     fallback.width = size.width; fallback.height = size.height
-    const context = fallback.getContext('2d')
+    const context = settings ? fallback.getContext('2d', settings) : fallback.getContext('2d')
     if (!context) throw new Error(capacityMessage(size))
     return { canvas: fallback, context, path: 'html-canvas' }
   } catch (cause: unknown) {
@@ -125,7 +129,7 @@ export async function renderExport(request: ExportRequest, signal: AbortSignal, 
       throw new Error('原图方向或尺寸与导入时不一致，已停止导出。')
     }
     progress('drawing')
-    const target = createCanvas(layout.canvas)
+    const target = createCanvas(layout.canvas, style.exportRaster)
     canvas = target.canvas
     // Some engines return a context for an unusable oversized canvas. Force a
     // backing allocation and verify its far corner instead of exporting blank pixels.

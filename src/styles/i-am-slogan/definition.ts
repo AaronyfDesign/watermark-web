@@ -21,5 +21,6 @@ export const iAmSloganStyle = {
     { key: 'backingOpacity', label: '底衬不透明度', type: 'range', min: 0, max: 100, step: 1, unit: '%', enabledBy: 'backing' },
   ],
   renderingStatus: 'available', metadataMode: 'orientation-only', fonts: sloganFonts,
+  exportRaster: 'readback',
   computeLayout: computeIAmSloganLayout, render: renderIAmSlogan,
 } as const satisfies WatermarkStyleDefinition

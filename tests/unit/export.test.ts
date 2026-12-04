@@ -6,6 +6,7 @@ import {
   exportDimensions, exportFilename, validateExportCanvas, verifyExportFormat,
 } from '../../src/lib/image/export'
 import type { ExportFormat, ExportRequest, ExportScale } from '../../src/lib/image/export'
+import { iAmSloganStyle } from '../../src/styles/i-am-slogan/definition'
 import { poetryOfNatureStyle } from '../../src/styles/poetry-of-nature/definition'
 import { computePoetryOfNatureLayout } from '../../src/styles/poetry-of-nature/layout'
 import type { WatermarkRenderer } from '../../src/styles/types'
@@ -23,11 +24,27 @@ function deferred<T>() {
   const promise = new Promise<T>((success, failure) => { resolve = success; reject = failure })
   return { promise, resolve, reject }
 }
+interface ContextRequest { type: string; settings: CanvasRenderingContext2DSettings | undefined }
 function makeContext(canvas: HTMLCanvasElement | MockCanvas) {
   return {
-    canvas, fillStyle: '', fillRect: vi.fn(),
+    canvas, contextRequests: [] as ContextRequest[], contextArgumentCounts: [] as number[], fillStyle: '', fillRect: vi.fn(),
     getImageData: vi.fn(() => ({ data: new Uint8ClampedArray([1, 2, 3, 255]) })),
   }
+}
+function acquireContext(context: ReturnType<typeof makeContext>, type: string, settings?: CanvasRenderingContext2DSettings) {
+  expect(type).toBe('2d')
+  // Snapshot at acquisition: later calls or mutations must not repair the first request.
+  context.contextRequests.push({ type, settings: settings && { ...settings } })
+  return context as unknown as CanvasRenderingContext2D
+}
+function expectReadbackContext(context: ReturnType<typeof makeContext>) {
+  expect(context.contextRequests).toEqual([{ type: '2d', settings: { willReadFrequently: true } }])
+  expect(context.contextArgumentCounts).toEqual([2])
+}
+function expectDefaultContext(context: ReturnType<typeof makeContext>) {
+  expect(context.contextRequests).toEqual([{ type: '2d', settings: undefined }])
+  // getContext('2d', undefined) is NOT the original one-argument call.
+  expect(context.contextArgumentCounts).toEqual([1])
 }
 const offscreenCanvases: MockCanvas[] = []
 const htmlCanvases: HTMLCanvasElement[] = []
@@ -47,10 +64,10 @@ class MockCanvas {
     this.initialSize = [width, height]
     offscreenCanvases.push(this)
   }
-  getContext(type: string) {
-    expect(type).toBe('2d')
+  getContext(type: string, settings?: CanvasRenderingContext2DSettings): CanvasRenderingContext2D | null {
+    this.context.contextArgumentCounts.push(arguments.length)
     this.contextSizes.push([this.width, this.height])
-    return this.context as unknown as CanvasRenderingContext2D | null
+    return acquireContext(this.context, type, settings)
   }
   // Must live on the prototype: production probes this before allocation.
   convertToBlob(options: ImageEncodeOptions) {
@@ -109,10 +126,11 @@ beforeEach(async () => {
     if (element instanceof HTMLCanvasElement) htmlCanvases.push(element)
     return element
   })
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
-    const context = makeContext(this)
-    htmlContexts.push(context)
-    return context as unknown as CanvasRenderingContext2D
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement, type, settings) {
+    let context = htmlContexts.find((entry) => entry.canvas === this)
+    if (!context) { context = makeContext(this); htmlContexts.push(context) }
+    context.contextArgumentCounts.push(arguments.length)
+    return acquireContext(context, type, settings)
   })
   vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, callback, type, quality) {
     encodingSizes.push({ width: this.width, height: this.height, closed: decoded.close.mock.calls.length === 1 })
@@ -150,6 +168,8 @@ const scaleCases = [
   { scale: 50, width: 2017, height: 1513 },
   { scale: 25, width: 1008, height: 756 },
 ] as const
+
+const exportCases = scaleCases.flatMap((size) => (['image/jpeg', 'image/png'] as const).map((format) => ({ ...size, format })))
 
 describe('integer export dimensions and safety bounds', () => {
   it('exposes exactly four scales and the JPEG 92 / 100% defaults', () => {
@@ -221,6 +241,147 @@ describe('integer export dimensions and safety bounds', () => {
 
 describe.each(['offscreen', 'html-canvas'] as const)('%s export pipeline', (path) => {
   beforeEach(() => usePath(path))
+  it.each(exportCases)('requests readback on the first 2D acquisition before drawing $format at $scale%', async ({ scale, width, height, format }) => {
+    style.render.mockImplementation(async ({ context }) => {
+      const allocated = path === 'offscreen' ? offscreenCanvases[0]!.context : htmlContexts[0]!
+      expect(context).toBe(allocated)
+      expectReadbackContext(allocated)
+      expectNoEncoding()
+    })
+    const result = await renderExport({ ...request, style: { ...style, exportRaster: 'readback' }, options: { scale, format, quality: 92 } }, new AbortController().signal)
+    const context = path === 'offscreen' ? offscreenCanvases[0]!.context : htmlContexts[0]!
+    expectReadbackContext(context)
+    expect(style.render).toHaveBeenCalledOnce()
+    expect(result).toMatchObject({ path, format, layout: computePoetryOfNatureLayout(width, height) })
+    expect(encodingSizes).toEqual([{ ...result.layout.canvas, closed: true }])
+    if (path === 'offscreen') {
+      expect(offscreenCanvases).toHaveLength(1)
+      expect(offscreenCanvases[0]!.contextSizes).toEqual([[1, 1]])
+      expect(htmlCanvases).toHaveLength(0)
+      expect(encodeOffscreen).toHaveBeenCalledExactlyOnceWith(format === 'image/jpeg' ? { type: format, quality: 0.92 } : { type: format })
+      expect(encodeHTML).not.toHaveBeenCalled()
+    } else {
+      expect(htmlCanvases).toHaveLength(1)
+      expect(offscreenCanvases).toHaveLength(0)
+      expect(encodeHTML).toHaveBeenCalledExactlyOnceWith(expect.any(Function), format, format === 'image/jpeg' ? 0.92 : undefined)
+      expect(encodeOffscreen).not.toHaveBeenCalled()
+    }
+  })
+  it.each(exportCases.flatMap((options) => (['omitted', 'empty', 'false', 'late'] as const).map((mode) => ({ ...options, mode }))))(
+    'the readback assertion catches $mode settings for $format at $scale%', async ({ scale, format, mode }) => {
+      // Deliberately corrupt only the platform boundary, not production code.
+      // This is a negative control for the assertion, NOT a model of GPU behavior
+      // or a claim that browsers reject these otherwise valid context requests.
+      const firstSettings = mode === 'empty' ? {} : mode === 'false' ? { willReadFrequently: false } : undefined
+      if (path === 'offscreen') {
+        const getContext = MockCanvas.prototype.getContext
+        vi.spyOn(MockCanvas.prototype, 'getContext').mockImplementation(function (this: MockCanvas, type, settings) {
+          const context = getContext.call(this, type, firstSettings)
+          if (mode === 'late') expect(getContext.call(this, type, settings)).toBe(context)
+          return context
+        })
+      } else {
+        const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext).getMockImplementation()!
+        vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(function (this: HTMLCanvasElement, type, settings) {
+          const context = getContext.call(this, type, firstSettings)
+          if (mode === 'late') expect(getContext.call(this, type, settings)).toBe(context)
+          return context
+        })
+      }
+      const result = await renderExport({ ...request, style: { ...style, exportRaster: 'readback' }, options: { scale, format, quality: 92 } }, new AbortController().signal)
+      const context = path === 'offscreen' ? offscreenCanvases[0]!.context : htmlContexts[0]!
+      expect(result).toMatchObject({ path, format })
+      expect(context.contextRequests[0]).toEqual({ type: '2d', settings: firstSettings })
+      if (mode === 'late') expect(context.contextRequests[1]).toEqual({ type: '2d', settings: { willReadFrequently: true } })
+      expect(() => expectReadbackContext(context)).toThrow()
+    },
+  )
+  it.each(exportCases)('preserves Poetry one-argument getContext before drawing $format at $scale%', async ({ scale, width, height, format }) => {
+    expect(poetryOfNatureStyle).not.toHaveProperty('exportRaster')
+    expect(style).not.toHaveProperty('exportRaster')
+    const offscreenContext = vi.spyOn(MockCanvas.prototype, 'getContext')
+    style.render.mockImplementation(async ({ context }) => {
+      const allocated = path === 'offscreen' ? offscreenCanvases[0]!.context : htmlContexts[0]!
+      expect(context).toBe(allocated)
+      expectDefaultContext(allocated)
+      expectNoEncoding()
+    })
+    const result = await renderExport({ ...request, options: { scale, format, quality: 92 } }, new AbortController().signal)
+    expect(result).toMatchObject({ path, format, layout: computePoetryOfNatureLayout(width, height) })
+    expect(style.render).toHaveBeenCalledOnce()
+    expectDefaultContext(path === 'offscreen' ? offscreenCanvases[0]!.context : htmlContexts[0]!)
+    expect(path === 'offscreen' ? offscreenContext : HTMLCanvasElement.prototype.getContext).toHaveBeenCalledExactlyOnceWith('2d')
+    expect(encodingSizes).toEqual([{ ...result.layout.canvas, closed: true }])
+    expect(decoded.close).toHaveBeenCalledOnce()
+    if (path === 'offscreen') {
+      expect(offscreenCanvases).toHaveLength(1)
+      expect(offscreenCanvases[0]!.contextSizes).toEqual([[1, 1]])
+      expect(htmlCanvases).toHaveLength(0)
+      expect(encodeHTML).not.toHaveBeenCalled()
+    } else {
+      expect(htmlCanvases).toHaveLength(1)
+      expect(offscreenContext).not.toHaveBeenCalled()
+      expect(offscreenCanvases).toHaveLength(0)
+      expect(encodeOffscreen).not.toHaveBeenCalled()
+    }
+  })
+  it.each(exportCases)('does not leak I AM readback into Poetry before or after $format at $scale%', async ({ scale, width, height, format }) => {
+    const offscreenContext = vi.spyOn(MockCanvas.prototype, 'getContext')
+    // Keep the real I AM definition/opt-in/layout; only its renderer is stubbed
+    // here. The I AM pixel suite separately exercises the actual renderer.
+    const iAmStyle = { ...iAmSloganStyle, render: vi.fn<WatermarkRenderer>().mockResolvedValue(undefined) }
+    const decodes: typeof decoded[] = []
+    for (const selectedStyle of [style, iAmStyle, style]) {
+      decoded = { ...request.original, close: vi.fn() }
+      decodes.push(decoded)
+      const result = await renderExport({ ...request, style: selectedStyle, content: selectedStyle.defaultContent,
+        options: { scale, format, quality: 92 } }, new AbortController().signal)
+      expect(result).toMatchObject({ path, format, layout: selectedStyle.computeLayout(width, height) })
+      const context = path === 'offscreen' ? offscreenCanvases.at(-1)!.context : htmlContexts.at(-1)!
+      if (selectedStyle === iAmStyle) expectReadbackContext(context)
+      else expectDefaultContext(context)
+      expect(decoded.close).toHaveBeenCalledOnce()
+    }
+    expect(iAmSloganStyle.exportRaster).toBe('readback')
+    expect(poetryOfNatureStyle).not.toHaveProperty('exportRaster')
+    expect(style).not.toHaveProperty('exportRaster')
+    const expectedCalls = [['2d'], ['2d', { willReadFrequently: true }], ['2d']]
+    expect((path === 'offscreen' ? offscreenContext : vi.mocked(HTMLCanvasElement.prototype.getContext)).mock.calls).toEqual(expectedCalls)
+    expect(style.render).toHaveBeenCalledTimes(2)
+    expect(iAmStyle.render).toHaveBeenCalledOnce()
+    expect(createImageBitmap).toHaveBeenCalledTimes(3)
+    for (const bitmap of decodes) expect(bitmap.close).toHaveBeenCalledOnce()
+    expect(encodingSizes).toEqual([
+      { ...computePoetryOfNatureLayout(width, height).canvas, closed: true },
+      { width, height, closed: true },
+      { ...computePoetryOfNatureLayout(width, height).canvas, closed: true },
+    ])
+    expect(path === 'offscreen' ? offscreenCanvases : htmlCanvases).toHaveLength(3)
+    expect(path === 'offscreen' ? htmlCanvases : offscreenCanvases).toHaveLength(0)
+    expect(path === 'offscreen' ? encodeOffscreen : encodeHTML).toHaveBeenCalledTimes(3)
+    expect(path === 'offscreen' ? encodeHTML : encodeOffscreen).not.toHaveBeenCalled()
+  })
+  it.each([
+    { mode: 'undefined', settings: undefined }, { mode: 'empty', settings: {} },
+    { mode: 'false', settings: { willReadFrequently: false } }, { mode: 'readback', settings: { willReadFrequently: true } },
+  ])('the Poetry assertion rejects an explicit $mode second argument', async ({ settings }) => {
+    if (path === 'offscreen') {
+      const getContext = MockCanvas.prototype.getContext
+      vi.spyOn(MockCanvas.prototype, 'getContext').mockImplementation(function (this: MockCanvas, type) {
+        return getContext.call(this, type, settings)
+      })
+    } else {
+      const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext).getMockImplementation()!
+      vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(function (this: HTMLCanvasElement, type) {
+        return getContext.call(this, type, settings)
+      })
+    }
+    await expect(renderExport(request, new AbortController().signal)).resolves.toMatchObject({ path })
+    const context = path === 'offscreen' ? offscreenCanvases[0]!.context : htmlContexts[0]!
+    expect(context.contextRequests).toEqual([{ type: '2d', settings }])
+    expect(context.contextArgumentCounts).toEqual([2])
+    expect(() => expectDefaultContext(context)).toThrow()
+  })
   it.each(scaleCases)('re-decodes the File at full size, not the preview, at $scale%', async ({ scale, width, height }) => {
     vi.stubGlobal('devicePixelRatio', 3)
     const preview = { width: 2048, height: 1536, close: vi.fn() }
@@ -375,6 +536,81 @@ describe.each(['offscreen', 'html-canvas'] as const)('%s export pipeline', (path
   })
 })
 
+describe.each([
+  { name: 'Poetry default', definition: poetryOfNatureStyle, contextArgs: ['2d'] as const },
+  { name: 'I AM readback', definition: iAmSloganStyle, contextArgs: ['2d', { willReadFrequently: true }] as const },
+])('$name context fallback contract', ({ definition, contextArgs }) => {
+  beforeEach(() => { request = { ...request, style: { ...definition, render: style.render }, content: definition.defaultContent } })
+  it.each(exportCases.flatMap((options) => (['null', 'throw'] as const).map((mode) => ({ ...options, mode }))))(
+    'retains style arguments after Offscreen $mode for $format at $scale%', async ({ scale, format, width, height, mode }) => {
+      const offscreenContext = vi.spyOn(MockCanvas.prototype, 'getContext').mockImplementation(() => {
+        if (mode === 'throw') throw new Error('Offscreen 2D unsupported')
+        return null
+      })
+      const layout = definition.computeLayout(width, height)
+      const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext).getMockImplementation()!
+      vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(function (this: HTMLCanvasElement, ...args) {
+        expect([offscreenCanvases[0]!.width, offscreenCanvases[0]!.height]).toEqual([0, 0])
+        expect([this.width, this.height]).toEqual([layout.canvas.width, layout.canvas.height])
+        return getContext.apply(this, args)
+      })
+      const result = await renderExport({ ...request, options: { scale, format, quality: 92 } }, new AbortController().signal)
+      // Check recorded calls outside the swallowed Offscreen failure, including arity.
+      expect(offscreenContext.mock.calls).toEqual([contextArgs])
+      expect(vi.mocked(HTMLCanvasElement.prototype.getContext).mock.calls).toEqual([contextArgs])
+      expect(result).toMatchObject({ path: 'html-canvas', format, layout })
+      expect(htmlContexts[0]!.contextArgumentCounts).toEqual([contextArgs.length])
+      if (contextArgs.length === 2) expectReadbackContext(htmlContexts[0]!)
+      else expectDefaultContext(htmlContexts[0]!)
+      expect(style.render).toHaveBeenCalledOnce()
+      expect(style.render.mock.calls[0]![0].context).toBe(htmlContexts[0])
+      expect(offscreenCanvases).toHaveLength(1)
+      expect(htmlCanvases).toHaveLength(1)
+      expect(encodingSizes).toEqual([{ ...layout.canvas, closed: true }])
+      expect(encodeOffscreen).not.toHaveBeenCalled()
+      expect(encodeHTML).toHaveBeenCalledExactlyOnceWith(expect.any(Function), format, format === 'image/jpeg' ? 0.92 : undefined)
+      expect(decoded.close).toHaveBeenCalledOnce()
+    },
+  )
+  it.each((['offscreen', 'html-canvas'] as const).flatMap((path) => (['null', 'throw'] as const).map((mode) => ({ path, mode }))))(
+    'keeps style arguments and cleans up when $path reaches an HTML $mode context', async ({ path, mode }) => {
+      usePath(path)
+      const offscreenContext = vi.spyOn(MockCanvas.prototype, 'getContext').mockReturnValue(null)
+      vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(() => {
+        if (mode === 'throw') throw new Error('HTML 2D unsupported')
+        return null
+      })
+      await expect(renderExport(request, new AbortController().signal)).rejects.toThrow('未降低尺寸')
+      expect(offscreenContext.mock.calls).toEqual(path === 'offscreen' ? [contextArgs] : [])
+      expect(vi.mocked(HTMLCanvasElement.prototype.getContext).mock.calls).toEqual([contextArgs])
+      expect(offscreenCanvases).toHaveLength(path === 'offscreen' ? 1 : 0)
+      expect(htmlCanvases).toHaveLength(1)
+      expect(decoded.close).toHaveBeenCalledOnce()
+      expect(style.render).not.toHaveBeenCalled()
+      expectNoEncoding()
+    },
+  )
+  it.each(['missing-encoder', 'constructor-throw'] as const)('retains style arguments when Offscreen has %s', async (mode) => {
+    const constructed = vi.fn()
+    class UnavailableCanvas {
+      constructor() { constructed(); throw new Error('Offscreen constructor unsupported') }
+      convertToBlob() { return Promise.resolve(encodedBlob()) }
+    }
+    if (mode === 'missing-encoder') Object.defineProperty(UnavailableCanvas.prototype, 'convertToBlob', { value: undefined })
+    vi.stubGlobal('OffscreenCanvas', UnavailableCanvas)
+    await expect(renderExport(request, new AbortController().signal)).resolves.toMatchObject({ path: 'html-canvas' })
+    expect(constructed).toHaveBeenCalledTimes(mode === 'missing-encoder' ? 0 : 1)
+    expect(vi.mocked(HTMLCanvasElement.prototype.getContext).mock.calls).toEqual([contextArgs])
+    if (contextArgs.length === 2) expectReadbackContext(htmlContexts[0]!)
+    else expectDefaultContext(htmlContexts[0]!)
+    expect(offscreenCanvases).toHaveLength(0)
+    expect(htmlCanvases).toHaveLength(1)
+    expect(encodeOffscreen).not.toHaveBeenCalled()
+    expect(encodeHTML).toHaveBeenCalledOnce()
+    expect(decoded.close).toHaveBeenCalledOnce()
+  })
+})
+
 describe('capability fallback, preconditions and font ownership', () => {
   it.each(['missing', 'non-function'] as const)('does not allocate OffscreenCanvas when convertToBlob is %s', async (mode) => {
     const constructed = vi.fn()
@@ -386,7 +622,8 @@ describe('capability fallback, preconditions and font ownership', () => {
     expect(encodingSizes).toEqual([{ width: 4275, height: 4566, closed: true }])
   })
   it.each(['null', 'throw'] as const)('resets an OffscreenCanvas with %s context before HTML fallback', async (mode) => {
-    vi.spyOn(MockCanvas.prototype, 'getContext').mockImplementation(() => {
+    const offscreenContext = vi.spyOn(MockCanvas.prototype, 'getContext').mockImplementation((type, settings) => {
+      expect([type, settings]).toEqual(['2d', { willReadFrequently: true }])
       if (mode === 'throw') throw new Error('Offscreen 2D unsupported')
       return null
     })
@@ -396,7 +633,9 @@ describe('capability fallback, preconditions and font ownership', () => {
       expect([this.width, this.height]).toEqual([4275, 4566])
       return getContext.apply(this, args)
     })
-    await expect(renderExport(request, new AbortController().signal)).resolves.toMatchObject({ path: 'html-canvas' })
+    await expect(renderExport({ ...request, style: { ...style, exportRaster: 'readback' } }, new AbortController().signal)).resolves.toMatchObject({ path: 'html-canvas' })
+    expect(offscreenContext).toHaveBeenCalledExactlyOnceWith('2d', { willReadFrequently: true })
+    expectReadbackContext(htmlContexts[0]!)
     expect(encodeOffscreen).not.toHaveBeenCalled()
     expect(encodingSizes).toEqual([{ width: 4275, height: 4566, closed: true }])
   })

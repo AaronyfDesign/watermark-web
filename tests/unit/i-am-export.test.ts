@@ -3,7 +3,7 @@ import { parse } from 'exifr'
 import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LoadedPhoto } from '../../src/lib/image/decode'
-import { renderExport } from '../../src/lib/image/export'
+import { EXPORT_SCALES, renderExport } from '../../src/lib/image/export'
 import type { ExportFormat, ExportRequest } from '../../src/lib/image/export'
 import { renderPreview } from '../../src/lib/image/preview'
 import { iAmSloganStyle } from '../../src/styles/i-am-slogan/definition'
@@ -46,10 +46,19 @@ class PixelContext {
   wordSpacing = '0px'
   globalAlpha = 1
   globalCompositeOperation = 'source-over'
+  readonly contextRequests: { type: string; settings: CanvasRenderingContext2DSettings | undefined }[] = []
+  readonly contextArgumentCounts: number[] = []
+  encodedPixels: Pixels | undefined
   readonly operations: Operation[] = []
   readonly stack: { font: string; fillStyle: string; strokeStyle: string; lineWidth: number; letterSpacing: string; wordSpacing: string; globalAlpha: number; globalCompositeOperation: string }[] = []
   private data = new Uint8ClampedArray()
   constructor(readonly canvas: CanvasSize) {}
+  acquire(type: string, settings?: CanvasRenderingContext2DSettings) {
+    expect(type).toBe('2d')
+    // Record the first request by value, so later requests cannot repair it.
+    this.contextRequests.push({ type, settings: settings && { ...settings } })
+    return this
+  }
   get pixels() {
     const length = this.canvas.width * this.canvas.height * 4
     if (this.data.length !== length) this.data = new Uint8ClampedArray(length)
@@ -131,13 +140,18 @@ class PixelContext {
     }
   })
   async encode(type: string, quality?: number): Promise<Blob> {
+    // Contract guard for this test boundary, not a simulation of browser GPU/CPU
+    // rasterization. Sharp alone would remain deterministic if the hint vanished.
+    expect(this.contextRequests).toEqual([{ type: '2d', settings: { willReadFrequently: true } }])
+    expect(this.contextArgumentCounts).toEqual([2])
     expect(this.drawImage).toHaveBeenCalledOnce()
     expect(this.fillText).toHaveBeenCalled()
     for (const bitmap of bitmaps) expect(bitmap.close).toHaveBeenCalledOnce()
     onEncode?.()
     if (encodingFailure) throw encodingFailure
     encoded.push({ type, quality, width: this.canvas.width, height: this.canvas.height })
-    const image = sharp(Buffer.from(this.pixels), { raw: { width: this.canvas.width, height: this.canvas.height, channels: 4 } })
+    this.encodedPixels = { width: this.canvas.width, height: this.canvas.height, data: this.pixels.slice() }
+    const image = sharp(Buffer.from(this.encodedPixels.data), { raw: { width: this.canvas.width, height: this.canvas.height, channels: 4 } })
     const bytes = type === 'image/jpeg' ? await image.jpeg({ quality: Math.round(quality! * 100), chromaSubsampling: '4:4:4' }).toBuffer() : await image.png().toBuffer()
     return new NodeBlob([bytes], { type }) as unknown as Blob
   }
@@ -146,7 +160,10 @@ class PixelContext {
 class PixelCanvas {
   readonly context = new PixelContext(this)
   constructor(public width: number, public height: number) { contexts.push(this.context) }
-  getContext(type: string) { expect(type).toBe('2d'); return this.context }
+  getContext(type: string, settings?: CanvasRenderingContext2DSettings) {
+    this.context.contextArgumentCounts.push(arguments.length)
+    return this.context.acquire(type, settings)
+  }
   convertToBlob({ type = 'image/png', quality }: ImageEncodeOptions) { return this.context.encode(type, quality) }
 }
 
@@ -191,6 +208,7 @@ function guardedContent(statement = 'SLOGAN', extra: StyleContent = {}): StyleCo
 }
 const palette = new Proxy([] as string[], { get: () => { throw new Error('I AM must not inspect palette data') } })
 function requestFor(file: File, width = 96, height = 64): ExportRequest {
+  expect(iAmSloganStyle.exportRaster).toBe('readback')
   return Object.freeze({ file, original: Object.freeze({ width, height }), style: iAmSloganStyle, content: guardedContent(), palette,
     options: Object.freeze({ scale: 100, format: 'image/png', quality: 92 }) })
 }
@@ -216,10 +234,11 @@ beforeEach(() => {
   for (const name of ['fetch', 'XMLHttpRequest', 'WebSocket', 'Worker', 'FontFace']) vi.stubGlobal(name, forbiddenExternal)
   vi.spyOn(URL, 'createObjectURL')
   vi.spyOn(URL, 'revokeObjectURL')
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement, type, settings) {
     let context = contexts.find((entry) => entry.canvas === this)
     if (!context) { context = new PixelContext(this); contexts.push(context) }
-    return context as unknown as CanvasRenderingContext2D
+    context.contextArgumentCounts.push(arguments.length)
+    return context.acquire(type, settings) as unknown as CanvasRenderingContext2D
   })
   vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, callback, type, quality) {
     void contextFor(this).encode(type!, quality).then(callback, () => callback(null))
@@ -275,6 +294,34 @@ function expectCorners(output: Pixels, corners: readonly number[], tolerance: nu
     for (let channel = 0; channel < 3; channel++) expect(Math.abs(output.data[offset + channel]! - SYNTHETIC_COLORS[corners[index]!]![channel]!)).toBeLessThanOrEqual(tolerance)
     expect(output.data[offset + 3]).toBe(255)
   }
+}
+
+const exportCases = EXPORT_SCALES.flatMap((scale) => (['image/png', 'image/jpeg'] as const).map((format) => ({ scale, format })))
+const backingPhoto = { width: 384, height: 256 }
+const backingPhotoColor = [80, 120, 160, 255] as const
+async function backingSourceFile() {
+  // Even at 25%, the right-hand interior contains actual pixels inside the border.
+  const data = new Uint8ClampedArray(backingPhoto.width * backingPhoto.height * 4)
+  for (let offset = 0; offset < data.length; offset += 4) data.set(backingPhotoColor, offset)
+  return new NodeFile([await encodeSyntheticImage({ pixels: { ...backingPhoto, data }, format: 'png', metadata: false })], 'backing.png', { type: 'image/png' }) as unknown as File
+}
+async function exportSnapshot(request: ExportRequest) {
+  const result = await renderExport(request, new AbortController().signal)
+  const context = buffers().at(-1)!
+  expect(context.encodedPixels).toBeDefined()
+  const bytes = Buffer.from(await result.blob.arrayBuffer())
+  const output = await decodeSyntheticPixels(bytes)
+  expect([output.width, output.height]).toEqual([result.layout.canvas.width, result.layout.canvas.height])
+  return { result, context, raw: context.encodedPixels!, bytes, output }
+}
+function expectExactPixels(actual: Pixels, expected: Pixels) {
+  expect([actual.width, actual.height]).toEqual([expected.width, expected.height])
+  expect(Buffer.from(actual.data).equals(Buffer.from(expected.data))).toBe(true)
+}
+function expectExactExport(actual: Awaited<ReturnType<typeof exportSnapshot>>, expected: Awaited<ReturnType<typeof exportSnapshot>>) {
+  expectExactPixels(actual.raw, expected.raw)
+  expect(actual.bytes.equals(expected.bytes)).toBe(true)
+  expectExactPixels(actual.output, expected.output)
 }
 
 describe.each(['offscreen', 'html-canvas'] as const)('real I AM pipelines via %s', (path) => {
@@ -357,6 +404,10 @@ describe.each(['offscreen', 'html-canvas'] as const)('real I AM pipelines via %s
     expect(encoded).toEqual([])
     expect(decodeBitmap).not.toHaveBeenCalled()
     const preview = buffers()[0]!
+    expect(preview.contextRequests).toEqual([{ type: '2d', settings: undefined }])
+    expect(preview.contextArgumentCounts).toEqual([1])
+    expect(contextFor(target).contextRequests).toEqual([{ type: '2d', settings: undefined }])
+    expect(contextFor(target).contextArgumentCounts).toEqual([1])
     expect(preview.getImageData).not.toHaveBeenCalled()
     expect(contextFor(target).drawImage).toHaveBeenCalledExactlyOnceWith(preview.canvas, 0, 0)
     expect(contextFor(target).globalCompositeOperation).toBe('copy')
@@ -377,6 +428,140 @@ describe.each(['offscreen', 'html-canvas'] as const)('real I AM pipelines via %s
     expect(backingColors).toEqual(opacity > 0 ? [`rgba(0, 0, 0, ${opacity})`] : [])
     expect(previewBitmaps[0]!.data).toEqual(originalPreview)
     expect(result.layout.canvas).toEqual({ width: 48, height: 32 })
+  })
+
+  it.each(exportCases)('keeps disabled and zero-opacity backing exactly equivalent in raw pixels and $format bytes at $scale%', async ({ scale, format }) => {
+    const file = await backingSourceFile()
+    const request = { ...requestFor(file, backingPhoto.width, backingPhoto.height), options: { scale, format, quality: 92 } }
+    const baseline = await exportSnapshot({ ...request, content: guardedContent('SLOGAN', { backing: false, backingOpacity: 50 }) })
+    expect(baseline.result).toMatchObject({ path, format })
+    expect(baseline.raw.data.slice(0, 4)).toEqual(new Uint8ClampedArray(backingPhotoColor))
+    // Eight independent canvases, including repeated controls between settings.
+    // Compare within one format/scale; JPEG is not expected to equal raw or PNG.
+    const cases = [
+      { backing: true, backingOpacity: 0 }, { backing: false, backingOpacity: 0 },
+      { backing: false, backingOpacity: 100 }, { backing: false, backingOpacity: 50 },
+      { backing: true, backingOpacity: 0 }, { backing: false, backingOpacity: 100 },
+      { backing: false, backingOpacity: 50 },
+    ]
+    for (const content of cases) {
+      const current = await exportSnapshot({ ...request, content: guardedContent('SLOGAN', content) })
+      expect(current.context).not.toBe(baseline.context)
+      expect(current.result).toMatchObject({ path, format, layout: baseline.result.layout })
+      expect(current.context.operations.filter(({ kind, color }) => kind === 'fill' && color?.startsWith('rgba('))).toEqual([])
+      expectExactExport(current, baseline)
+    }
+    expect(buffers()).toHaveLength(8)
+    expect(encoded).toHaveLength(8)
+    expect(new Set(buffers().map(({ canvas }) => canvas)).size).toBe(8)
+  })
+
+  it.each(exportCases)('changes real interior pixels at backing 50/100 and exactly restores $format at $scale%', async ({ scale, format }) => {
+    const file = await backingSourceFile()
+    const request = { ...requestFor(file, backingPhoto.width, backingPhoto.height), options: { scale, format, quality: 92 } }
+    const baseline = await exportSnapshot({ ...request, content: guardedContent('SLOGAN', { backing: true, backingOpacity: 0 }) })
+    const partial = await exportSnapshot({ ...request, content: guardedContent('SLOGAN', { backing: true, backingOpacity: 50 }) })
+    const opaque = await exportSnapshot({ ...request, content: guardedContent('SLOGAN', { backing: true, backingOpacity: 100 }) })
+    expect(partial.bytes).not.toEqual(baseline.bytes)
+    expect(opaque.bytes).not.toEqual(baseline.bytes)
+    expect(opaque.bytes).not.toEqual(partial.bytes)
+    expect(partial.output.data).not.toEqual(baseline.output.data)
+    expect(opaque.output.data).not.toEqual(baseline.output.data)
+    expect(opaque.output.data).not.toEqual(partial.output.data)
+    const fills = partial.context.operations.filter(({ kind, color }) => kind === 'fill' && color === 'rgba(0, 0, 0, 0.5)')
+    expect(fills).toHaveLength(1)
+    const [x, y, width, height] = fills[0]!.args.map(Number) as [number, number, number, number]
+    const interior = new Set<number>()
+    for (let row = Math.ceil(y - 0.5); row < Math.ceil(y + height - 0.5); row++) {
+      for (let column = Math.ceil(x - 0.5); column < Math.ceil(x + width - 0.5); column++) {
+        interior.add((row * baseline.raw.width + column) * 4)
+      }
+    }
+    expect(interior.size).toBeGreaterThan(0) // Positive pixel coverage, not a noise tolerance.
+    const expectedPartial = { ...baseline.raw, data: baseline.raw.data.slice() }
+    const expectedOpaque = { ...baseline.raw, data: baseline.raw.data.slice() }
+    for (const offset of interior) {
+      expect(baseline.raw.data.slice(offset, offset + 4)).toEqual(new Uint8ClampedArray(backingPhotoColor))
+      expectedPartial.data.set([40, 60, 80, 255], offset)
+      expectedOpaque.data.set([0, 0, 0, 255], offset)
+    }
+    // Full-frame equality checks every channel, including unchanged outside pixels
+    // and alpha. Do not apply JPEG tolerances to the pre-encode raster.
+    expectExactPixels(partial.raw, expectedPartial)
+    expectExactPixels(opaque.raw, expectedOpaque)
+    if (format === 'image/png') {
+      for (const snapshot of [baseline, partial, opaque]) expectExactPixels(snapshot.output, snapshot.raw)
+    }
+    for (const backingOpacity of [50, 100]) {
+      const repeat = await exportSnapshot({ ...request, content: guardedContent('SLOGAN', { backing: true, backingOpacity }) })
+      expectExactExport(repeat, backingOpacity === 50 ? partial : opaque)
+      const disabled = await exportSnapshot({ ...request, content: guardedContent('SLOGAN', { backing: false, backingOpacity }) })
+      expectExactExport(disabled, baseline)
+    }
+    const restored = await exportSnapshot({ ...request, content: guardedContent('SLOGAN', { backing: true, backingOpacity: 0 }) })
+    expectExactExport(restored, baseline)
+    expect(encoded).toHaveLength(8)
+  })
+
+  it.each(exportCases.flatMap((options) => (['omitted', 'false', 'late'] as const).map((mode) => ({ ...options, mode }))))(
+    'the pixel boundary detects $mode initial readback settings for $format at $scale%', async ({ scale, format, mode }) => {
+      const acquire = PixelContext.prototype.acquire
+      vi.spyOn(PixelContext.prototype, 'acquire').mockImplementation(function (this: PixelContext, type, settings) {
+        const context = acquire.call(this, type, mode === 'false' ? { willReadFrequently: false } : undefined)
+        if (mode === 'late') expect(acquire.call(this, type, settings)).toBe(context)
+        return context
+      })
+      const file = await sourceFile()
+      // Intentional test-boundary failure: native Canvas accepts these requests;
+      // our guard prevents a deterministic Sharp encoder from hiding a regression.
+      await expect(renderExport({ ...requestFor(file), options: { scale, format, quality: 92 } }, new AbortController().signal)).rejects.toThrow('编码失败')
+      expect(buffers()).toHaveLength(1)
+      const context = buffers()[0]!
+      expect(context.contextRequests[0]).toEqual({ type: '2d', settings: mode === 'false' ? { willReadFrequently: false } : undefined })
+      if (mode === 'late') expect(context.contextRequests[1]).toEqual({ type: '2d', settings: { willReadFrequently: true } })
+      expect(context.drawImage).toHaveBeenCalledOnce()
+      expect(context.encodedPixels).toBeUndefined()
+      expect(encoded).toEqual([])
+    },
+  )
+
+  it.each(exportCases)('keeps preview context settings and committed pixels unchanged around a $format export at $scale%', async ({ scale, format }) => {
+    const file = await sourceFile(1, 'png')
+    const photo = await loadedPhoto(file)
+    const content = guardedContent('SLOGAN', { backing: true, backingOpacity: 50 })
+    await renderPreview(photo, iAmSloganStyle, content, new AbortController().signal, palette, target)
+    const destination = contextFor(target)
+    const before = { width: target.width, height: target.height, data: destination.pixels.slice() }
+    const originalPreview = previewBitmaps[0]!.data.slice()
+    const previewRequests = [{ type: '2d', settings: undefined }]
+    expect(buffers()[0]!.contextRequests).toEqual(previewRequests)
+    expect(buffers()[0]!.contextArgumentCounts).toEqual([1])
+    expect(destination.contextRequests).toEqual(previewRequests)
+    expect(destination.contextArgumentCounts).toEqual([1])
+    expect(encoded).toEqual([])
+    const exported = await exportSnapshot({ ...requestFor(file), content, options: { scale, format, quality: 92 } })
+    expect(exported.result).toMatchObject({ path, format })
+    expect(exported.context.contextRequests).toEqual([{ type: '2d', settings: { willReadFrequently: true } }])
+    expect(exported.context.contextArgumentCounts).toEqual([2])
+    expect(destination.contextRequests).toEqual(previewRequests)
+    expect(destination.contextArgumentCounts).toEqual([1])
+    expectExactPixels({ width: target.width, height: target.height, data: destination.pixels }, before)
+    await renderPreview(photo, iAmSloganStyle, content, new AbortController().signal, palette, target)
+    expect(buffers()).toHaveLength(3)
+    for (const context of [buffers()[0]!, buffers()[2]!]) {
+      expect(context.contextRequests).toEqual(previewRequests)
+      expect(context.contextArgumentCounts).toEqual([1])
+      expect(context.getImageData).not.toHaveBeenCalled()
+      expect(context.encodedPixels).toBeUndefined()
+    }
+    expect(destination.contextRequests).toEqual([...previewRequests, ...previewRequests])
+    expect(destination.contextArgumentCounts).toEqual([1, 1])
+    expect(destination.getImageData).not.toHaveBeenCalled()
+    expect(destination.drawImage).toHaveBeenCalledTimes(2)
+    expectExactPixels({ width: target.width, height: target.height, data: destination.pixels }, before)
+    expect(previewBitmaps[0]!.data).toEqual(originalPreview)
+    expect(decodeBitmap).toHaveBeenCalledOnce()
+    expect(encoded).toHaveLength(1)
   })
 
   it('passes a single initialized session unchanged through repeated preview and original-sized export', async () => {

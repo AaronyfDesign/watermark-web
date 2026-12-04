@@ -242,6 +242,26 @@ async function inputBytes(input) {
   return readFile(input.path)
 }
 
+/** Bind a single disk read to the current action's Blob and receipt before use.
+ * Exclusive writes make path reuse fail, rather than silently replace a baseline. */
+export async function captureDownload(input, target, receipt, emitted, expected) {
+  assert.equal(emitted.id, expected.id, 'Download belongs to another action')
+  assert.equal(emitted.error, undefined, 'Browser Blob digest/click failed')
+  assert.equal(emitted.filename, expected.filename, 'Download filename/action mismatch')
+  assert.equal(receipt.exportFilename, expected.filename, 'Stale receipt filename')
+  assert.equal(receipt.exportFormat, expected.format, 'Stale receipt format')
+  assert.equal(emitted.format, expected.format, 'Blob format/action mismatch')
+  assert.equal(receipt.exportCanvas, expected.canvas, 'Stale receipt scale/dimensions')
+  assert.equal(receipt.exportPhoto, expected.canvas, 'Stale receipt photo dimensions')
+  assert.equal(Number(receipt.exportBytes), emitted.size, 'Receipt/Blob size mismatch')
+  const bytes = await inputBytes(input)
+  assert.equal(bytes.length, emitted.size, 'Incomplete or stale download size')
+  const digest = hash(bytes)
+  assert.equal(digest, emitted.hash, 'Downloaded bytes do not belong to this Blob/action')
+  await writeFile(target, bytes, { flag: 'wx' })
+  return { bytes, identity: { ...expected, path: target, size: bytes.length, hash: digest, emitted: { ...emitted } } }
+}
+
 async function decode(bytes, { orient = false, flatten = false } = {}) {
   const metadata = await sharp(bytes, STRICT).metadata()
   assert.equal(metadata.pages ?? 1, 1, 'Animated/multi-page input is not a single photograph')
@@ -554,6 +574,31 @@ export async function verifyPoetryTextEdit(before, after, photo, key) {
   assert.ok(inside.substantive >= 5, `${key}: edited text did not change real pixels above the noise floor; ${JSON.stringify(inside)}`)
   assert.ok(inside.ink >= 5 && inside.changedInk >= 5, `${key}: edited text has no changed ink; ${JSON.stringify(inside)}`)
   return { key, region, changed: inside.substantive, ink: inside.ink, inside, outside, beforeHash: hash(first.data), afterHash: hash(second.data) }
+}
+
+/** Re-read the exact retained pair, rejecting overwritten paths/stale records.
+ * No resizing, blur, or noise allowance: return the complete raster difference. */
+export async function compareIAmBackingReadbacks(clear, current) {
+  assert.notEqual(clear.readback.id, current.readback.id, 'Do not compare an action with itself')
+  const paths = [clear, current].map((item) => item.exportPath ?? item.downloadPath)
+  assert.ok(paths.every((path) => typeof path === 'string'), 'Retain every scale/format before equivalence checks')
+  assert.notEqual(paths[0], paths[1], 'Clear and current must have distinct immutable paths')
+  assert.equal(clear.options.scale, current.options.scale, 'Wrong clear baseline scale')
+  assert.equal(clear.options.format, current.options.format, 'Wrong clear baseline format')
+  const images = [], records = []
+  for (const [index, item] of [clear, current].entries()) {
+    const bytes = await inputBytes(paths[index]), digest = hash(bytes)
+    assert.equal(digest, item.readback.hash, 'Retained file changed since this action')
+    assert.equal(digest, item.verified.hash, 'Verified hash belongs to another download')
+    assert.equal(bytes.length, item.verified.size)
+    const image = await decode(bytes)
+    assert.equal(image.metadata.format, item.options.format)
+    assert.deepEqual(sizeOf(image.info), item.verified.canvas)
+    images.push(image)
+    records.push({ id: item.readback.id, path: paths[index], hash: digest, size: bytes.length, ...sizeOf(image.info) })
+  }
+  const pixels = rasterDifference(images[0], images[1], { premultiplied: current.options.format === 'png' })
+  return { first: records[0], second: records[1], hashEqual: records[0].hash === records[1].hash, pixels }
 }
 
 /** Same-size PNG equivalence, exact alpha by default; scaled I AM rounding is explicit and sparse. */

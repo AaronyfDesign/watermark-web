@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, writeFile, readdir, copyFile, rm, stat, renam
 import { tmpdir, homedir, platform, arch, cpus, totalmem } from 'node:os'
 import { resolve, join, basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createFixtures, verifyCoverAsset, verifyExport, verifyPoetryTextEdit, comparePoetryTextRegions, comparePngReadback, verifyIAmExport, comparePreviewToExport, compareIAmPreviewToExport } from './fixtures.mjs'
+import { createFixtures, verifyCoverAsset, verifyExport, verifyPoetryTextEdit, comparePoetryTextRegions, comparePngReadback, captureDownload, compareIAmBackingReadbacks, verifyIAmExport, comparePreviewToExport, compareIAmPreviewToExport } from './fixtures.mjs'
 import { installProbe } from './probe.mjs'
 import { collectUiMicrocopyViolations, uiMicrocopyRules } from '../assertions/ui-microcopy.ts'
 
@@ -803,19 +803,35 @@ async function restoreIAmViewport(narrow) {
   assert.equal(await evaluate('devicePixelRatio'), 2)
   assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true)
 }
-async function downloadIAm(source, options = {}, evidenceName, retainDownload = false) {
+async function downloadIAm(source, options = {}, evidenceName) {
   await health(`I AM download: ${source.name}`)
   await commitIAmInput()
   const content = await iamDom()
   const beforeState = await iamState()
   const previewGeometry = iamLastPreview
   assert.ok(previewGeometry, 'Capture the actual preview geometry before exporting')
-  const preview = await canvasFile(`iam-preview-${sequence + 1}`)
+  const id = `${run}-iam-${++sequence}`
+  const preview = await canvasFile(`iam-preview-${sequence}`)
   const before = new Set(await readdir(downloads))
   await resetIAmTrace()
-  await click('.export-button')
-  await wait('!!document.querySelector(`.export-settings [role=alert]`) || (!!document.querySelector(`.export-receipt`) && !document.querySelector(`.export-button`).disabled)')
-  const state = await iamState()
+  await evaluate(`window.__p05.beginDownload(${JSON.stringify(id)})`)
+  let state, emitted, exportError
+  try {
+    await click('.export-button')
+    await wait('!!document.querySelector(`.export-settings [role=alert]`) || (!!document.querySelector(`.export-receipt`) && !document.querySelector(`.export-button`).disabled)')
+    state = await iamState()
+  } catch (error) { exportError = error }
+  finally {
+    // A failed export/click must not leave the next test attached to this action.
+    try { emitted = await evaluate('window.__p05.finishDownload()') }
+    catch (error) {
+      report.iAm.captureErrors ??= []
+      report.iAm.captureErrors.push({ id, error: error.stack })
+      exportError ??= error
+    }
+  }
+  if (exportError) throw exportError
+  assert.equal(emitted.length, 1, 'Exactly one Blob/download must belong to the current action')
   const expected = state.receipt.exportFilename
   assert.ok(expected?.includes('-i-am-slogan-'))
   assert.ok(Number(state.receipt.exportBytes) > 0)
@@ -834,22 +850,28 @@ async function downloadIAm(source, options = {}, evidenceName, retainDownload = 
     await delay(250)
   }
   assert.ok(downloaded, `No completed I AM browser download for ${expected}`)
-  const path = join(artifacts, `${++sequence}-${expected}`)
-  await copyFile(downloaded, path)
-  await rm(downloaded)
-  let verified, comparison
+  const path = join(artifacts, `${sequence}-${expected}`)
+  let verified, comparison, captured
   try {
-    verified = await verifyIAmExport(source, path, { ...options, geometry, backing: content.backing, backingOpacity: content.backingOpacity })
+    captured = await captureDownload(downloaded, path, state.receipt, emitted[0], {
+      id, filename: `${source.name.replace(/\.[^.]+$/u, '')}-i-am-slogan-${options.scale ?? 100}pct.${options.format === 'png' ? 'png' : 'jpg'}`,
+      format: `image/${options.format ?? 'jpeg'}`, canvas: dimensions.join('x'),
+    })
+    await rm(downloaded)
+    // Hash, decoder and preview comparison all consume the same immutable read.
+    verified = await verifyIAmExport(source, captured.bytes, { ...options, geometry, backing: content.backing, backingOpacity: content.backingOpacity })
     assert.equal(verified.size, Number(state.receipt.exportBytes))
-    comparison = await compareIAmPreviewToExport(preview, path)
+    assert.equal(verified.hash, captured.identity.hash)
+    comparison = await compareIAmPreviewToExport(preview, captured.bytes)
+    assert.equal(comparison.exported.hash, verified.hash)
   } catch (error) {
     // The temporary export directory is always cleaned; retain failed pixels for diagnosis.
     const exportPath = join(evidence, `iam-failed-${sequence}-${expected}`)
     const previewPath = join(evidence, `iam-failed-${sequence}-preview.png`)
-    await copyFile(path, exportPath)
+    await copyFile(captured ? path : downloaded, exportPath)
     await copyFile(preview, previewPath)
     report.iAm.failures ??= []
-    report.iAm.failures.push({ name: source.name, options, geometry, exportPath, previewPath, error: error.stack })
+    report.iAm.failures.push({ id, emitted, receipt: state.receipt, name: source.name, options, geometry, exportPath, previewPath, error: error.stack })
     await save()
     throw error
   }
@@ -862,20 +884,18 @@ async function downloadIAm(source, options = {}, evidenceName, retainDownload = 
   assert.equal(state.counts.bitmapClosed - beforeState.counts.bitmapClosed, 1, 'Release the original export bitmap')
   assert.equal(state.counts.bitmapTransferred, beforeState.counts.bitmapTransferred)
   assert.equal(state.preview.renderSequence, beforeState.preview.renderSequence, 'Export must not change the editing preview')
-  const item = { name: source.name, options, content, receipt: state.receipt, verified, comparison, state }
+  const item = { name: source.name, options, content, receipt: state.receipt, readback: captured.identity, verified, comparison, state }
   if (evidenceName) {
     // Keep the actual full-resolution download (not a thumbnail) and the canvas PNG.
     item.exportPath = join(evidence, `${evidenceName}-export.${verified.format === 'jpeg' ? 'jpg' : 'png'}`)
     item.previewPath = join(evidence, `${evidenceName}-preview.png`)
-    await copyFile(path, item.exportPath)
+    await writeFile(item.exportPath, captured.bytes, { flag: 'wx' })
     await copyFile(preview, item.previewPath)
   }
-  // Only the added clear/0%/disabled equivalence cases retain their real PNG
-  // until pixel comparison; the owning loop removes it and suite cleanup covers failures.
-  if (retainDownload) item.downloadPath = path
+  // Matrix evidence is persisted before any cross-export assertion can fail.
   report.iAm.samples.push(item)
   await iamNetwork(`download ${expected}`)
-  if (!retainDownload) await rm(path)
+  await rm(path)
   await rm(preview)
   await save()
   return item
@@ -1557,8 +1577,8 @@ await test(`${phase} actual integrated-browser acceptance`, { timeout: 3_600_000
           await select('.export-settings label:nth-of-type(1) select', scale)
           await select('.export-settings label:nth-of-type(2) select', `image/${format}`)
           const name = `iam-alpha-${position === 'upper' ? 'upper-' : ''}${scenario.name}-${format}`
-          const retainForEquivalence = format === 'png' && expectedAlpha === 0
-          const result = await downloadIAm(source, { scale, format }, scale === 100 ? name : undefined, retainForEquivalence)
+          // Include scale in every non-native artifact; never diagnose 75% from a 100% file.
+          const result = await downloadIAm(source, { scale, format }, scale === 100 ? name : `${name}-${scale}pct`)
           assert.equal(result.verified.alpha.mode, format === 'png' ? 'preserve' : 'black-composite')
           if (format === 'png') {
             assert.ok(result.verified.alpha.transparent > 0 && result.verified.alpha.translucent > 0 && result.verified.alpha.opaque > 0)
@@ -1572,24 +1592,32 @@ await test(`${phase} actual integrated-browser acceptance`, { timeout: 3_600_000
           } else assert.equal(result.comparison.alpha, null)
           const hashKey = `${scale}-${format}`
           if (scenario.name === 'clear') clearResults.set(hashKey, result)
-          else if (expectedAlpha === 0) {
+          else {
             const clear = clearResults.get(hashKey)
-            if (format === 'png') {
-              try {
-                // Only scaled I AM equivalence permits sparse one-level alpha rounding.
-                // The per-export transparent-source 0/128/255 assertions above remain exact.
-                result.clearEquivalence = await comparePngReadback(clear.downloadPath, result.downloadPath, {
+            result.backingDifference = await compareIAmBackingReadbacks(clear, result)
+            await save() // Both actual files and complete differences survive assertion failure.
+            if (expectedAlpha === 0) {
+              if (format === 'png') {
+                // Retain the original readback oracle AND require exact bytes/raster now
+                // that export canvases choose a stable readback path before rendering.
+                result.clearEquivalence = await comparePngReadback(clear.exportPath, result.exportPath, {
                   premultiplied: true, alphaMode: scale === 100 ? 'exact' : 'scaled-rounding',
                 })
-                await save() // Preserve both hashes and the bounded raw-pixel statistics.
-              } finally { await rm(result.downloadPath) }
-            } else assert.equal(result.verified.hash, clear.verified.hash, '0% and disabled backing must reproduce clear JPEG bytes exactly')
-          } else assert.notEqual(result.verified.hash, clearResults.get(hashKey).verified.hash, 'Positive opacity must change real pixels')
+              }
+              assert.equal(result.verified.hash, clear.verified.hash,
+                `0% and disabled backing must reproduce clear ${format.toUpperCase()} bytes exactly`)
+              assert.equal(result.backingDifference.pixels.changed, 0)
+              assert.equal(result.backingDifference.pixels.alphaChanged, 0)
+            } else {
+              assert.notEqual(result.verified.hash, clear.verified.hash, 'Positive opacity must change real pixels')
+              assert.ok(result.backingDifference.pixels.substantive > 0 || result.backingDifference.pixels.alphaChanged > 0,
+                'Positive opacity must change decoded pixels, not just encoded bytes')
+            }
+          }
           const interior = result.verified.transparentOrBacking
           assert.ok(interior && interior.alphaMaxError <= 1.5)
         }
       }
-      for (const result of clearResults.values()) if (result.downloadPath) await rm(result.downloadPath)
     }
     await editIAm(IAM.position, () => select(IAM.position, JSON.stringify('center')))
     await editIAm(IAM.backing, () => click(IAM.backing))
