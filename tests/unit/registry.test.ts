@@ -17,17 +17,16 @@ describe('style registry', () => {
     expect(getStyleEditorPath(poetryOfNatureStyle)).toBe('/editor/poetry-of-nature')
   })
 
-  it('registers I AM with exactly five declared controls and no prefix, EXIF or palette content', () => {
+  it('registers I AM with exactly four declared controls and no prefix, EXIF or palette content', () => {
     const style = styleRegistry.getById('i-am-slogan')!
     expect(style).toBeDefined()
     expect(style.name).toBe('I AM SLOGAN')
     expect(style.renderingStatus).toBe('available')
     expect(style.metadataMode).toBe('orientation-only')
-    expect(style.defaultContent).toEqual({ statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50 })
+    expect(style.defaultContent).toEqual({ statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false })
     expect(style.fields.map(({ key, type }) => ({ key, type }))).toEqual([
       { key: 'statement', type: 'text' }, { key: 'position', type: 'select' },
       { key: 'watermarkScale', type: 'range' }, { key: 'backing', type: 'toggle' },
-      { key: 'backingOpacity', type: 'range' },
     ])
     expect(Object.keys(style.defaultContent)).toEqual(style.fields.map(({ key }) => key))
     expect(style.fields.find(({ key }) => key === 'statement')).toMatchObject({ maxLength: 120, normalize: expect.any(Function), preserveOnPhotoChange: true })
@@ -35,7 +34,6 @@ describe('style registry', () => {
       { label: '上部', value: 'upper' }, { label: '居中', value: 'center' }, { label: '下部', value: 'lower' },
     ] })
     expect(style.fields.find(({ key }) => key === 'watermarkScale')).toMatchObject({ min: 50, max: 150, step: 1 })
-    expect(style.fields.find(({ key }) => key === 'backingOpacity')).toMatchObject({ min: 0, max: 100, step: 1, unit: '%', enabledBy: 'backing' })
     expect(style.createInitialContent).toBe(createIAmInitialContent)
     for (const key of ['prefix', 'title', ...EXIF_MANAGED_FIELDS, 'paletteCount', 'gps', 'latitude', 'longitude']) {
       expect(style.defaultContent).not.toHaveProperty(key)

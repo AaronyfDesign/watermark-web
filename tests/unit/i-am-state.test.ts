@@ -76,7 +76,7 @@ describe('P08 I AM content normalization', () => {
   })
 
   it('keeps the fixed prefix out of defaults and normalization', () => {
-    expect(style.defaultContent).toEqual({ statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50 })
+    expect(style.defaultContent).toEqual({ statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false })
     expect(normalize('your new neighbor')).toBe('YOUR NEW NEIGHBOR')
     expect(normalize('')).toBe('')
     expect(style.defaultContent).not.toHaveProperty('prefix')
@@ -87,7 +87,7 @@ describe('I AM session initialization', () => {
   it('declares the exact candidates and keeps a frozen deterministic fallback', () => {
     expect(INITIAL_STATEMENTS).toEqual(['SLOGAN', 'DEFAULT', 'whatever it takes'])
     expect(style.createInitialContent).toBe(createIAmInitialContent)
-    expect(style.defaultContent).toEqual({ statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50 })
+    expect(style.defaultContent).toEqual({ statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false })
     expect(Object.isFrozen(style.defaultContent)).toBe(true)
   })
 
@@ -116,10 +116,10 @@ describe('I AM session initialization', () => {
     const third = createIAmInitialContent()
     expect([first.statement, second.statement, third.statement]).toEqual(['SLOGAN', 'DEFAULT', 'whatever it takes'])
     expect(new Set([first, second, third, style.defaultContent]).size).toBe(4)
-    second.backingOpacity = 100
-    expect(first.backingOpacity).toBe(50)
-    expect(third.backingOpacity).toBe(50)
-    expect(style.defaultContent.backingOpacity).toBe(50)
+    second.backing = true
+    expect(first.backing).toBe(false)
+    expect(third.backing).toBe(false)
+    expect(style.defaultContent.backing).toBe(false)
     expect(random).toHaveBeenCalledTimes(3)
   })
 
@@ -153,7 +153,7 @@ describe('P08 I AM state boundary', () => {
     expect(initial.content).toBe(style.defaultContent)
     expect(initial.photo).toBeNull()
     expect(state.content).toEqual(style.defaultContent)
-    expect(Object.keys(state.content)).toEqual(['statement', 'position', 'watermarkScale', 'backing', 'backingOpacity'])
+    expect(Object.keys(state.content)).toEqual(['statement', 'position', 'watermarkScale', 'backing'])
     expect(state.photo).toBe(image)
     expect(state.photo?.orientation).toBe(6)
     expect(state.loading).toBe(false)
@@ -248,7 +248,7 @@ describe('P08 I AM state boundary', () => {
     expect(editorReducer(state, { type: 'select', key: 'position', value: 'outside' })).toBe(state)
     expect(editorReducer(state, { type: 'edit', key: 'position', value: 'upper' })).toBe(state)
     expect(editorReducer(state, { type: 'select', key: 'statement', value: 'forged' })).toBe(state)
-    expect(style.defaultContent).toEqual({ statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50 })
+    expect(style.defaultContent).toEqual({ statement: 'SLOGAN', position: 'center', watermarkScale: 100, backing: false })
   })
 
   it('retains a good image and content on failed or stale imports without releasing reducer-owned values', () => {
@@ -271,12 +271,12 @@ describe('P08 I AM state boundary', () => {
   it.each(['MY OWN WORDS', '我的宣言 E\u0301 👩🏽‍🚀', '', 'draft with trailing space '])('preserves user statement %j and valid settings on replacement', (statement) => {
     const loaded = load()
     let edited = editorReducer(loaded, { type: 'edit', key: 'statement', value: statement })
-    for (const [key, value] of [['position', 'lower'], ['watermarkScale', 150], ['backing', true], ['backingOpacity', 100]] as const) {
+    for (const [key, value] of [['position', 'lower'], ['watermarkScale', 150], ['backing', true]] as const) {
       edited = editorReducer(edited, { type: 'select', key, value })
     }
-    const image = photo({ statement: 'forged', backingOpacity: 0 })
+    const image = photo({ statement: 'forged' })
     const replaced = load(edited, image)
-    expect(replaced.content).toEqual({ statement, position: 'lower', watermarkScale: 150, backing: true, backingOpacity: 100 })
+    expect(replaced.content).toEqual({ statement, position: 'lower', watermarkScale: 150, backing: true })
     expect(replaced.revision).toBe(edited.revision + 1)
     expect(replaced.photo).toBe(image)
     expect(loaded.photo?.release).not.toHaveBeenCalled()

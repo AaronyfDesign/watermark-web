@@ -28,7 +28,6 @@ export type FieldDefinition = BaseFieldDefinition &
         readonly max: number
         readonly step: number
         readonly unit?: string
-        readonly enabledBy?: string
       }
     | { readonly type: 'toggle' }
   )

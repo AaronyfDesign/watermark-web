@@ -58,8 +58,8 @@ export const renderIAmSlogan: WatermarkRenderer = async ({ context, bitmap, cont
       context.strokeStyle = SLOGAN_YELLOW
       context.lineWidth = border
       context.strokeRect(right.x + border / 2, right.y + border / 2, Math.max(0, right.width - border), Math.max(0, right.height - border))
-      if (band.backingOpacity > 0) {
-        context.fillStyle = `rgba(0, 0, 0, ${band.backingOpacity})`
+      if (band.backing) {
+        context.fillStyle = 'rgba(0, 0, 0, 0.18)'
         context.fillRect(right.x + border, right.y + border, Math.max(0, right.width - 2 * border), Math.max(0, right.height - 2 * border))
       }
     }

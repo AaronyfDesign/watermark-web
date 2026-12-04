@@ -693,7 +693,7 @@ async function verifyIAmOutline(reference, output, geometry, format, quality) {
  * the controls. Do not reuse or relax Poetry's framed verifyExport above.
  */
 export async function verifyIAmExport(source, downloaded, {
-  scale = 100, format = 'jpeg', quality = 92, geometry, backing = false, backingOpacity = 50,
+  scale = 100, format = 'jpeg', quality = 92, geometry, backing = false,
 } = {}) {
   assert.ok([100, 75, 50, 25].includes(scale))
   assert.ok(Number.isInteger(quality) && quality >= 10 && quality <= 100)
@@ -719,9 +719,8 @@ export async function verifyIAmExport(source, downloaded, {
   assert.deepEqual(geometry.canvas, [canvas.width, canvas.height])
   const { left, right, strokeWidth, backingAlpha, text } = geometry
   assert.equal(typeof backing, 'boolean')
-  assert.ok(Number.isInteger(backingOpacity) && backingOpacity >= 0 && backingOpacity <= 100)
-  const expectedBackingAlpha = backing && right ? backingOpacity / 100 : 0
-  assert.ok(Math.abs(backingAlpha - expectedBackingAlpha) <= 1 / 255, 'Observed backing must match the UI (default 50%, never 18%)')
+  const expectedBackingAlpha = backing && right ? 0.18 : 0
+  assert.ok(Math.abs(backingAlpha - expectedBackingAlpha) <= 1 / 255, 'Observed backing must match the fixed 18% switch')
   const union = { x: left.x, y: left.y, width: left.width + (right?.width ?? 0), height: left.height }
   assert.ok(union.width <= canvas.width * 0.86 + 1, 'I AM exceeds 86% photo width')
   assert.ok(Math.abs(union.x + union.width / 2 - canvas.width / 2) <= 1)

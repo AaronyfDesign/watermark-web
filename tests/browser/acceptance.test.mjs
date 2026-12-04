@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, writeFile, readdir, copyFile, rm, stat, renam
 import { tmpdir, homedir, platform, arch, cpus, totalmem } from 'node:os'
 import { resolve, join, basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createFixtures, verifyCoverAsset, verifyExport, verifyPoetryTextEdit, comparePoetryTextRegions, comparePngReadback, verifyIAmExport, comparePreviewToExport, compareIAmPreviewToExport } from './fixtures.mjs'
+import { createFixtures, verifyCoverAsset, verifyExport, verifyPoetryTextEdit, comparePoetryTextRegions, verifyIAmExport, comparePreviewToExport, compareIAmPreviewToExport } from './fixtures.mjs'
 import { installProbe } from './probe.mjs'
 import { collectUiMicrocopyViolations, uiMicrocopyRules } from '../assertions/ui-microcopy.ts'
 
@@ -19,7 +19,7 @@ const galleryPath = new URL(`${base}/`).pathname
 const editorLink = `a[href="${galleryPath}editor/poetry-of-nature"]`
 const iamLink = `a[href="${galleryPath}editor/i-am-slogan"]`
 const IAM = { statement: '#editor-text-statement', position: '#editor-select-position', scale: '#editor-range-watermarkScale',
-  backing: '#editor-toggle-backing', backingOpacity: '#editor-range-backingOpacity' }
+  backing: '#editor-toggle-backing' }
 const INITIAL_STATEMENTS = ['SLOGAN', 'DEFAULT', 'whatever it takes']
 const QUALITY = '.export-settings input[type=range]'
 const EXIF_KEYS = ['photographedAt', 'equipment', 'focalLength', 'aperture', 'shutterSpeed', 'iso']
@@ -534,10 +534,10 @@ async function iamDom(defaults = false) {
   assert.doesNotMatch(dom.text, /P07 SYNTHETIC|2026\.12\.02|50mm|f\/2\.8|1\/125|ISO200|主色|PHOTOGRAPHED IN/u)
   // The shared editor shows its thumbnail before upload, not editable fields.
   if (!dom.loaded && dom.controls.length === 0) return null
-  assert.deepEqual(dom.controls.map((control) => `#${control.id}`).sort(), Object.values(IAM).sort(), 'Only the five declared I AM controls are present')
+  assert.deepEqual(dom.controls.map((control) => `#${control.id}`).sort(), Object.values(IAM).sort(), 'Only the four declared I AM controls are present')
   const field = (selector) => dom.controls.find((control) => `#${control.id}` === selector)
   const statement = field(IAM.statement), position = field(IAM.position), scale = field(IAM.scale), backing = field(IAM.backing)
-  const backingOpacity = field(IAM.backingOpacity)
+  assert.equal(field('#editor-range-backingOpacity'), undefined, 'Adjustable backing opacity is deferred from this release')
   assert.equal(statement.type, 'text')
   assert.equal(statement.readOnly, false)
   assert.equal(statement.disabled, false)
@@ -548,23 +548,14 @@ async function iamDom(defaults = false) {
   assert.equal(scale.max, '150')
   assert.equal(backing.type, 'checkbox')
   assert.equal(backing.role, 'switch')
-  assert.equal(backingOpacity.type, 'range')
-  assert.equal(backingOpacity.min, '0')
-  assert.equal(backingOpacity.max, '100')
-  assert.equal(backingOpacity.step, '1')
-  assert.equal(backingOpacity.label, '底衬不透明度')
-  assert.equal(backingOpacity.output, `${backingOpacity.value}%`)
-  assert.equal(backingOpacity.disabled, !backing.checked, 'Opacity slider follows the backing switch')
-  assert.ok(Number.isInteger(Number(backingOpacity.value)) && Number(backingOpacity.value) >= 0 && Number(backingOpacity.value) <= 100)
   if (defaults) {
     assert.ok([...INITIAL_STATEMENTS, 'WHATEVER IT TAKES'].includes(statement.value), `Invalid initial statement: ${statement.value}`)
-    assert.equal(backingOpacity.value, '50')
     assert.equal(position.value, JSON.stringify('center'))
     assert.equal(scale.value, '100')
     assert.equal(backing.checked, false)
   }
   return { statement: statement.value, position: JSON.parse(position.value), watermarkScale: Number(scale.value),
-    backing: backing.checked, backingOpacity: Number(backingOpacity.value), maxLength: statement.maxLength }
+    backing: backing.checked, maxLength: statement.maxLength }
 }
 async function iamNetwork(label) {
   const network = await evaluate('window.__p05.networkReport()')
@@ -638,8 +629,8 @@ async function iamGeometry(content, dimensions, label) {
     closeTo(left.height, right.height, 1, 'Equal block height')
   }
   const otherFills = fills.filter((operation) => operation !== yellow[0])
-  const expectedBackingAlpha = content.backing && statement ? content.backingOpacity / 100 : 0
-  assert.equal(otherFills.length, expectedBackingAlpha > 0 ? 1 : 0, 'Backing belongs only inside a nonempty right block with positive opacity')
+  const expectedBackingAlpha = content.backing && statement ? 0.18 : 0
+  assert.equal(otherFills.length, expectedBackingAlpha > 0 ? 1 : 0, 'Backing belongs only inside a nonempty right block when enabled')
   let backingAlpha = 0
   if (otherFills.length) {
     const backing = otherFills[0], area = rect(backing)
@@ -652,8 +643,7 @@ async function iamGeometry(content, dimensions, label) {
     closeTo(area.width, right.width - 2 * strokeWidth, 1, 'Backing inner width')
     closeTo(area.height, right.height - 2 * strokeWidth, 1, 'Backing inner height')
   }
-  // Canvas serializes rgba alpha to limited precision; default 50% is never the old 18%.
-  closeTo(backingAlpha, expectedBackingAlpha, 1 / 255, 'Backing alpha follows the UI opacity and switch')
+  closeTo(backingAlpha, expectedBackingAlpha, 1 / 255, 'Backing alpha follows the fixed 18% switch')
   const textOps = frame.filter((operation) => operation.method === 'fillText')
   assert.deepEqual(textOps.map((operation) => operation.args[0]), statement ? ['I AM', statement] : ['I AM'], 'Canvas must contain only the normalized I AM statement, no EXIF')
   const text = textOps.map((operation, index) => {
@@ -803,7 +793,7 @@ async function restoreIAmViewport(narrow) {
   assert.equal(await evaluate('devicePixelRatio'), 2)
   assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true)
 }
-async function downloadIAm(source, options = {}, evidenceName, retainDownload = false) {
+async function downloadIAm(source, options = {}, evidenceName) {
   await health(`I AM download: ${source.name}`)
   await commitIAmInput()
   const content = await iamDom()
@@ -839,7 +829,7 @@ async function downloadIAm(source, options = {}, evidenceName, retainDownload = 
   await rm(downloaded)
   let verified, comparison
   try {
-    verified = await verifyIAmExport(source, path, { ...options, geometry, backing: content.backing, backingOpacity: content.backingOpacity })
+    verified = await verifyIAmExport(source, path, { ...options, geometry, backing: content.backing })
     assert.equal(verified.size, Number(state.receipt.exportBytes))
     comparison = await compareIAmPreviewToExport(preview, path)
   } catch (error) {
@@ -870,18 +860,15 @@ async function downloadIAm(source, options = {}, evidenceName, retainDownload = 
     await copyFile(path, item.exportPath)
     await copyFile(preview, item.previewPath)
   }
-  // Only the added clear/0%/disabled equivalence cases retain their real PNG
-  // until pixel comparison; the owning loop removes it and suite cleanup covers failures.
-  if (retainDownload) item.downloadPath = path
   report.iAm.samples.push(item)
   await iamNetwork(`download ${expected}`)
-  if (!retainDownload) await rm(path)
+  await rm(path)
   await rm(preview)
   await save()
   return item
 }
 
-// P10 adds six-field pixel exports and the full 0/50/100% alpha matrix.
+// P10 adds six-field pixel exports; adjustable backing opacity is deferred.
 // This is only the suite watchdog; per-preview/edit performance budgets stay unchanged.
 await test(`${phase} actual integrated-browser acceptance`, { timeout: 3_600_000 }, async (t) => {
   // Preserve the ENTIRE previous run, including screenshots and downloads, not just JSON.
@@ -1363,8 +1350,7 @@ await test(`${phase} actual integrated-browser acceptance`, { timeout: 3_600_000
     const clear = await downloadIAm(source, { format: 'png' })
     await editIAm(IAM.backing, () => click(IAM.backing))
     assert.equal((await iamDom()).backing, true)
-    assert.equal((await iamDom()).backingOpacity, 50)
-    closeTo(iamLastPreview.backingAlpha, 0.5, 1 / 255, 'Default backing is 50%, not 18%')
+    closeTo(iamLastPreview.backingAlpha, 0.18, 1 / 255, 'Existing backing remains fixed at 18%')
     const backed = await downloadIAm(source, { format: 'png' }, 'iam-backing')
     assert.notEqual(backed.verified.hash, clear.verified.hash)
     await editIAm(IAM.backing, () => click(IAM.backing))
@@ -1432,10 +1418,6 @@ await test(`${phase} actual integrated-browser acceptance`, { timeout: 3_600_000
       await editIAm(IAM.position, () => select(IAM.position, JSON.stringify('upper')))
       await iamRange(IAM.scale, 'Home')
       await editIAm(IAM.backing, () => click(IAM.backing))
-      await iamRange(IAM.backingOpacity, 'End')
-      await iamRange(IAM.backingOpacity, 'ArrowLeft')
-      assert.equal((await iamDom()).backingOpacity, 99, 'Opacity changes in actual 1% keyboard steps')
-      await iamRange(IAM.backingOpacity, 'End')
       assert.equal((await iamDom()).statement, initial.statement, 'Geometry/backing redraw must not rerandomize')
       await select('.export-settings label:nth-of-type(2) select', 'image/png')
       await downloadIAm(find('solid'), { format: 'png' }, `iam-initial-branch-${index}`)
@@ -1539,26 +1521,18 @@ await test(`${phase} actual integrated-browser acceptance`, { timeout: 3_600_000
       if ((await iamDom()).position !== position) await editIAm(IAM.position, () => select(IAM.position, JSON.stringify(position)))
       const clearResults = new Map()
       const scenarios = [
-        { name: 'clear', backing: false, opacity: 50 },
-        { name: 'backed', backing: true, opacity: 50 },
-        ...(position === 'upper' ? [
-          { name: 'opacity-0', backing: true, opacity: 0 },
-          { name: 'opacity-100', backing: true, opacity: 100 },
-          { name: 'disabled', backing: false, opacity: 100 },
-        ] : []),
+        { name: 'clear', backing: false },
+        { name: 'backed', backing: true },
       ]
       for (const scenario of scenarios) {
         if ((await iamDom()).backing !== scenario.backing) await editIAm(IAM.backing, () => click(IAM.backing))
-        if ((await iamDom()).backingOpacity !== scenario.opacity) await iamRange(IAM.backingOpacity, scenario.opacity === 0 ? 'Home' : 'End')
-        assert.equal((await iamDom()).backingOpacity, scenario.opacity)
-        const expectedAlpha = scenario.backing ? scenario.opacity / 100 : 0
-        closeTo(iamLastPreview.backingAlpha, expectedAlpha, 1 / 255, 'Preview alpha matches opacity/switch')
+        const expectedAlpha = scenario.backing ? 0.18 : 0
+        closeTo(iamLastPreview.backingAlpha, expectedAlpha, 1 / 255, 'Preview alpha matches the fixed backing switch')
         for (const scale of [100, 75, 50, 25]) for (const format of ['png', 'jpeg']) {
           await select('.export-settings label:nth-of-type(1) select', scale)
           await select('.export-settings label:nth-of-type(2) select', `image/${format}`)
           const name = `iam-alpha-${position === 'upper' ? 'upper-' : ''}${scenario.name}-${format}`
-          const retainForEquivalence = format === 'png' && expectedAlpha === 0
-          const result = await downloadIAm(source, { scale, format }, scale === 100 ? name : undefined, retainForEquivalence)
+          const result = await downloadIAm(source, { scale, format }, scale === 100 ? name : undefined)
           assert.equal(result.verified.alpha.mode, format === 'png' ? 'preserve' : 'black-composite')
           if (format === 'png') {
             assert.ok(result.verified.alpha.transparent > 0 && result.verified.alpha.translucent > 0 && result.verified.alpha.opaque > 0)
@@ -1566,34 +1540,21 @@ await test(`${phase} actual integrated-browser acceptance`, { timeout: 3_600_000
             if (position === 'upper') {
               const actualAlpha = result.verified.transparentSource
               assert.ok(actualAlpha.pixels >= 4, 'Alpha proof needs actual fully transparent source pixels inside the right block')
-              assert.equal(actualAlpha.minAlpha, Math.round(expectedAlpha * 255), 'PNG minimum alpha must be exactly 0/128/255 on transparent source')
-              assert.equal(actualAlpha.maxAlpha, Math.round(expectedAlpha * 255), 'PNG maximum alpha must be exactly 0/128/255 on transparent source')
+              assert.equal(actualAlpha.minAlpha, Math.round(expectedAlpha * 255), 'PNG minimum alpha must be exactly 0/46 on transparent source')
+              assert.equal(actualAlpha.maxAlpha, Math.round(expectedAlpha * 255), 'PNG maximum alpha must be exactly 0/46 on transparent source')
             }
           } else assert.equal(result.comparison.alpha, null)
           const hashKey = `${scale}-${format}`
           if (scenario.name === 'clear') clearResults.set(hashKey, result)
-          else if (expectedAlpha === 0) {
-            const clear = clearResults.get(hashKey)
-            if (format === 'png') {
-              try {
-                // Only scaled I AM equivalence permits sparse one-level alpha rounding.
-                // The per-export transparent-source 0/128/255 assertions above remain exact.
-                result.clearEquivalence = await comparePngReadback(clear.downloadPath, result.downloadPath, {
-                  premultiplied: true, alphaMode: scale === 100 ? 'exact' : 'scaled-rounding',
-                })
-                await save() // Preserve both hashes and the bounded raw-pixel statistics.
-              } finally { await rm(result.downloadPath) }
-            } else assert.equal(result.verified.hash, clear.verified.hash, '0% and disabled backing must reproduce clear JPEG bytes exactly')
-          } else assert.notEqual(result.verified.hash, clearResults.get(hashKey).verified.hash, 'Positive opacity must change real pixels')
+          else assert.notEqual(result.verified.hash, clearResults.get(hashKey).verified.hash, 'Enabled backing must change real pixels')
           const interior = result.verified.transparentOrBacking
           assert.ok(interior && interior.alphaMaxError <= 1.5)
         }
       }
-      for (const result of clearResults.values()) if (result.downloadPath) await rm(result.downloadPath)
     }
     await editIAm(IAM.position, () => select(IAM.position, JSON.stringify('center')))
     await editIAm(IAM.backing, () => click(IAM.backing))
-    assert.equal((await iamDom()).backingOpacity, 100, 'Re-enabling preserves opacity')
+    assert.equal((await iamDom()).backing, false)
     await fillIAmStatement('')
     for (const format of ['png', 'jpeg']) {
       await select('.export-settings label:nth-of-type(2) select', `image/${format}`)
@@ -1673,14 +1634,8 @@ await test(`${phase} actual integrated-browser acceptance`, { timeout: 3_600_000
         await fillIAmStatement('STILL BLOOMING')
         await editIAm(IAM.position, () => select(IAM.position, JSON.stringify('upper')))
         await editIAm(IAM.backing, () => click(IAM.backing))
-        assert.equal((await iamDom()).backingOpacity, 50)
-        await snapshot(`${prefix}iam-backing-50`, true)
-        await restoreIAmViewport(narrow)
-        await iamRange(IAM.backingOpacity, 'Home')
-        await snapshot(`${prefix}iam-backing-0`, true)
-        await restoreIAmViewport(narrow)
-        await iamRange(IAM.backingOpacity, 'End')
-        await snapshot(`${prefix}iam-backing-100`, true)
+        assert.equal((await iamDom()).backing, true)
+        await snapshot(`${prefix}iam-backing-enabled`, true)
         await restoreIAmViewport(narrow)
         await editIAm(IAM.backing, () => click(IAM.backing))
         await snapshot(`${prefix}iam-backing-disabled`, true)

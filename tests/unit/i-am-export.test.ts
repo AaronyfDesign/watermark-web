@@ -183,7 +183,7 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 function guardedContent(statement = 'SLOGAN', extra: StyleContent = {}): StyleContent {
-  const content = { statement, position: 'center', watermarkScale: 100, backing: false, backingOpacity: 50, ...extra }
+  const content = { statement, position: 'center', watermarkScale: 100, backing: false, ...extra }
   for (const key of ['photographedAt', 'equipment', 'focalLength', 'aperture', 'shutterSpeed', 'iso', 'gps', 'latitude', 'longitude', 'paletteCount']) {
     Object.defineProperty(content, key, { get: () => { throw new Error(`Unexpected metadata read: ${key}`) } })
   }
@@ -341,9 +341,6 @@ describe.each(['offscreen', 'html-canvas'] as const)('real I AM pipelines via %s
     { statement: '  ', position: 'center', watermarkScale: 150, backing: true, expected: '' },
     { statement: '山 e\u0301 👩‍💻', position: 'lower', watermarkScale: 150, backing: true, expected: '山 E\u0301 👩‍💻' },
     { statement: 'w'.repeat(120), position: 'center', watermarkScale: 100, backing: false, expected: 'W'.repeat(120) },
-    ...[false, true].flatMap((backing) => [0, 50, 100].map((backingOpacity) => ({
-      statement: 'go', position: 'center', watermarkScale: 100, backing, backingOpacity, expected: 'GO',
-    }))),
   ])('uses the same live renderer and commands for matching preview/export pixels: $position / $expected', async ({ expected, ...content }) => {
     expect(iAmSloganStyle.render).toBe(renderIAmSlogan)
     const renderer = vi.spyOn(iAmSloganStyle, 'render')
@@ -372,9 +369,8 @@ describe.each(['offscreen', 'html-canvas'] as const)('real I AM pipelines via %s
     // (photo, clear, fills, stroke, fonts, spacing, text and coordinates) must match.
     expect(exported.operations.slice(exported.operations.findIndex(({ kind }) => kind === 'clear'))).toEqual(preview.operations)
     expect(preview.operations.filter(({ kind }) => kind === 'text').map(({ args }) => args[0])).toEqual(expected ? ['I AM', expected] : ['I AM'])
-    const opacity = content.backing && expected ? Number(values.backingOpacity) / 100 : 0
     const backingColors = preview.operations.filter(({ kind, color }) => kind === 'fill' && color?.startsWith('rgba(')).map(({ color }) => color)
-    expect(backingColors).toEqual(opacity > 0 ? [`rgba(0, 0, 0, ${opacity})`] : [])
+    expect(backingColors).toEqual(content.backing && expected ? ['rgba(0, 0, 0, 0.18)'] : [])
     expect(previewBitmaps[0]!.data).toEqual(originalPreview)
     expect(result.layout.canvas).toEqual({ width: 48, height: 32 })
   })

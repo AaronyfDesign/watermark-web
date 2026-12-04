@@ -28,7 +28,6 @@ export interface SloganBand {
   readonly padding: number
   readonly border: number
   readonly backing: boolean
-  readonly backingOpacity: number
 }
 
 export function computeIAmSloganLayout(width: number, height: number): WatermarkLayout {
@@ -80,9 +79,6 @@ export function computeSloganBand(width: number, height: number, content: StyleC
   return {
     left, right, width: measured.total, height: bandHeight, padding: measured.padding,
     border: Math.max(2, bandHeight * 0.035), backing: content.backing === true,
-    backingOpacity: content.backing === true
-      ? (typeof content.backingOpacity === 'number' && Number.isFinite(content.backingOpacity)
-        ? Math.min(100, Math.max(0, content.backingOpacity)) : iAmSloganDefaultContent.backingOpacity) / 100 : 0,
     prefix: line('I AM', left, measured.left, measured.leftFont, 800, 0),
     statement: right && measured.right ? line(statement, right, measured.right, measured.rightFont, 400, measured.spacing) : null,
   }
